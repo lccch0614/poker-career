@@ -9,7 +9,9 @@
     "dev": "vite --host 127.0.0.1",
     "build": "vite build",
     "preview": "vite preview --host 127.0.0.1",
-    "test": "node --test tests/*.test.cjs"
+    "test": "node --test tests/*.test.cjs",
+    "typecheck": "tsc --noEmit --incremental false",
+    "test:mobile": "node tests/mobile/scroll-browser.cjs"
   },
   "dependencies": {
     "drizzle-orm": "0.45.2",

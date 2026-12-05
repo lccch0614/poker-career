@@ -119,16 +119,21 @@ export function readSaveBackup(): { primary: string | null; backup: string | nul
 export async function decodeSaveBackup(text: string, isValid: (state: unknown) => boolean = () => true): Promise<unknown> {
   if (text.length > 20_000_000) throw new Error("備份檔案過大");
   const backup = JSON.parse(text) as { primary?: string | null; backup?: string | null };
-  const candidates = [backup.backup, backup.primary];
+  const candidates = [backup.primary, backup.backup];
+  let latest: { state: unknown; savedAt: number } | undefined;
   for (const raw of candidates) {
     if (typeof raw !== "string") continue;
     try {
       const value = JSON.parse(raw);
       const state = value?.encoding === "gzip-base64" && typeof value.compressed === "string"
         ? await decompressState(value.compressed) : value?.state ?? (value?.version ? value : null);
-      if (state && isValid(state)) return state;
+      if (!state || !isValid(state)) continue;
+      const timestamp = (state as { savedAt?: unknown }).savedAt;
+      const savedAt = typeof timestamp === "number" && Number.isFinite(timestamp) ? timestamp : -Infinity;
+      if (!latest || savedAt > latest.savedAt) latest = { state, savedAt };
     } catch { /* Try the other copy. */ }
   }
+  if (latest) return latest.state;
   throw new Error("備份內沒有可讀取的存檔");
 }
 

@@ -1,8 +1,12 @@
 const {spawn}=require('node:child_process'),fs=require('node:fs'),assert=require('node:assert/strict');
+const os=require('node:os'),path=require('node:path');
 // From the repo root after npm run build: node tests/mobile/scroll-browser.cjs
 const fixture=require('node:child_process').fork(require.resolve('./scroll-fixture.cjs'));
 const port=new Promise(resolve=>fixture.once('message',resolve));
-const proc=spawn(process.env.CHROME_BIN || '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',['--headless','--no-first-run','--no-default-browser-check','--remote-debugging-pipe','--disable-gpu','--user-data-dir='+fs.mkdtempSync('/private/tmp/decision-chrome-')],{stdio:['ignore','ignore','ignore','pipe','pipe']});
+const chrome=process.env.CHROME_BIN || (process.platform==='darwin' ? '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome' : 'google-chrome');
+const profile=fs.mkdtempSync(path.join(os.tmpdir(),'decision-chrome-'));
+const proc=spawn(chrome,['--headless','--no-first-run','--no-default-browser-check','--remote-debugging-pipe','--disable-gpu','--user-data-dir='+profile],{stdio:['ignore','ignore','ignore','pipe','pipe']});
+proc.once('close',()=>fs.rmSync(profile,{recursive:true,force:true}));
 const requests=new Map();let buffer='',id=0,sessionId;
 proc.stdio[4].on('data',data=>{buffer+=data;let pos;while((pos=buffer.indexOf('\0'))>=0){let obj=JSON.parse(buffer.slice(0,pos));buffer=buffer.slice(pos+1);requests.get(obj.id)?.(obj);requests.delete(obj.id)}});
 function call(method,params={},session=sessionId){return new Promise((ok,no)=>{const n=++id;requests.set(n,r=>r.error?no(Error(JSON.stringify(r.error))):ok(r.result));proc.stdio[3].write(JSON.stringify({method,params,id:n,sessionId:session})+'\0')})}
@@ -74,4 +78,24 @@ if(process.env.POKER_EVIDENCE_DIR){
   fs.writeFileSync(process.env.POKER_EVIDENCE_DIR+'/player-split.png',Buffer.from(data,'base64'));
 }
 console.log('Decision labels and split-pot summary PASS');
+
+// Start the tournament turn in a background tab, then hide and resume it again.
+await call('Page.addScriptToEvaluateOnNewDocument',{source:`
+  window.testTabHidden = true;
+  Object.defineProperty(document, 'hidden', { get: () => window.testTabHidden });
+`});
+await go('tournament','.tournament-controls');
+const savedClock="JSON.parse(localStorage.getItem('poker-career-save:/'))?.state?.tournamentClock";
+const setTabHidden=hidden=>js(`window.testTabHidden=${hidden};document.dispatchEvent(new Event('visibilitychange'))`);
+assert.equal(await js(`${savedClock} ?? null`),null);
+await setTabHidden(false);
+await wait(`(${savedClock})?.remainingMs < 15000`);
+await setTabHidden(true);
+await wait(`(${savedClock})?.runningAt === null`);
+const pausedMs=await js(`(${savedClock}).remainingMs`);
+await pause(1200);
+assert.equal(await js(`(${savedClock}).remainingMs`),pausedMs);
+await setTabHidden(false);
+await wait(`(${savedClock})?.remainingMs < ${pausedMs}`);
+console.log('Tournament clock starts and resumes on tab visibility changes PASS');
 })().catch(e=>{console.error(e);process.exitCode=1}).finally(()=>{fixture.kill();proc.kill();clearTimeout(timer)});

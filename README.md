@@ -45,11 +45,13 @@ git push -u origin main
 npm run build
 npm run preview
 npm test
+npm run typecheck
+npm run test:mobile
 ```
 
 `build` 產生 `dist/`。相對路徑 `base: './'` 支援 repository 名稱不同的 GitHub Pages 子路徑。
 
-`npm test` 涵蓋 AOF、多人錦標賽、分池與本機儲存測試。其他原有 TypeScript 測試亦保留在 `tests/`，完整 Sites 原版另附於匯出包。
+`npm test` 會執行 JavaScript 同 TypeScript 測試，包括 AOF、多人錦標賽、分池同本機儲存。手機瀏覽器測試需要先建置，並使用系統嘅 Google Chrome。Chrome 裝喺其他位置時可以設定 `CHROME_BIN`。GitHub Actions 會喺部署前跑型別檢查、測試同建置。
 
 ## 存檔行為
 

@@ -162,6 +162,19 @@ test('backup decoder skips a structurally invalid copy and finds the valid prima
   await assert.rejects(() => decodeSaveBackup(data, () => false), /沒有可讀取/);
 });
 
+test('backup decoder restores the most recent valid state and prefers the primary on ties', async () => {
+  const { decodeSaveBackup } = require('../app/browser-storage.ts');
+  const older = { version: 2, savedAt: 1000, career: { balance: 100 } };
+  const newer = { version: 2, savedAt: 2000, career: { balance: 250 } };
+  const decode = (primary, backup) => decodeSaveBackup(JSON.stringify({
+    primary: JSON.stringify({ state: primary, updatedAt: 3000 }),
+    backup: JSON.stringify(backup),
+  }));
+  assert.deepEqual(await decode(newer, older), newer);
+  assert.deepEqual(await decode(older, newer), newer);
+  assert.deepEqual(await decode(newer, { ...older, savedAt: newer.savedAt }), newer);
+});
+
 test('import rejects a save changed by another tab after confirmation', async () => {
   global.document.baseURI = 'https://example.github.io/import-conflict/';
   const { storageKey, readSaveBackup, importSaveState } = require('../app/browser-storage.ts');

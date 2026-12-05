@@ -2372,30 +2372,33 @@ export default function Home() {
   const timedTurnActive = restoreReady && started && !aofOpen && gameMode === "tournament" && !game.finished && game.turn === 0;
   useEffect(() => {
     if (!restoreReady) return;
-    setTournamentClock(previous => {
-      if (!timedTurnActive || document.hidden) return previous?.runningAt !== null && previous ? pauseDecisionClock(previous) : previous;
-      if (previous?.turnKey !== tournamentTurnKey) return newDecisionClock(tournamentTurnKey, previous?.bankMs ?? 90_000);
-      return previous.runningAt === null ? { ...previous, runningAt: Date.now() } : previous;
-    });
+    const pause = () => setTournamentClock(previous => previous && previous.runningAt !== null ? pauseDecisionClock(previous) : previous);
+    const sync = () => {
+      if (!timedTurnActive || document.hidden) {
+        pause();
+        return;
+      }
+      setTournamentClock(previous => {
+        if (previous?.turnKey !== tournamentTurnKey) return newDecisionClock(tournamentTurnKey, previous?.bankMs);
+        return previous.runningAt === null ? { ...previous, runningAt: Date.now() } : previous;
+      });
+    };
+    sync();
+    if (!timedTurnActive) return;
+
+    const timer = window.setInterval(() => {
+      if (!document.hidden) setTournamentClock(previous => previous?.turnKey === tournamentTurnKey ? tickDecisionClock(previous) : previous);
+    }, 1000);
+    document.addEventListener("visibilitychange", sync);
+    window.addEventListener("pageshow", sync);
+    window.addEventListener("pagehide", pause);
+    return () => {
+      window.clearInterval(timer);
+      document.removeEventListener("visibilitychange", sync);
+      window.removeEventListener("pageshow", sync);
+      window.removeEventListener("pagehide", pause);
+    };
   }, [restoreReady, timedTurnActive, tournamentTurnKey]);
-
-  useEffect(() => {
-    if (!timedTurnActive || document.hidden) return;
-    const timer = window.setInterval(() => setTournamentClock(previous => previous?.turnKey === tournamentTurnKey ? tickDecisionClock(previous) : previous), 1000);
-    return () => window.clearInterval(timer);
-  }, [timedTurnActive, tournamentTurnKey]);
-
-  useEffect(() => {
-    const handleVisibility = () => setTournamentClock(previous => {
-      if (!previous || !timedTurnActive) return previous;
-      if (document.hidden) return pauseDecisionClock(previous);
-      return previous.runningAt === null ? { ...previous, runningAt: Date.now() } : previous;
-    });
-    const handlePageHide = () => setTournamentClock(previous => previous ? pauseDecisionClock(previous) : previous);
-    document.addEventListener("visibilitychange", handleVisibility);
-    window.addEventListener("pagehide", handlePageHide);
-    return () => { document.removeEventListener("visibilitychange", handleVisibility); window.removeEventListener("pagehide", handlePageHide); };
-  }, [timedTurnActive]);
 
   useEffect(() => {
     if (!timedTurnActive || tournamentClock?.turnKey !== tournamentTurnKey || tournamentClock.remainingMs > 0 || timedOutTurn.current === tournamentTurnKey) return;
