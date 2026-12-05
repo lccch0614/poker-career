@@ -81,7 +81,15 @@ export function PortraitHeader({ui,title,meta,heroTurn,autoFold,decision}:{autoF
     <div className="pt-meta"><span>{meta}</span><button aria-pressed={ui.hud} onClick={()=>ui.setHud(!ui.hud)}>HUD {ui.hud?'ON':'OFF'}</button></div></header>;
 }
 type SeatView = {sample:number;metrics:string[];bet:string;recent?:string;wagerLabel?:string;slot:number;name:string;position:string;stack:string;action:string;stats:string;cards:string[];folded:boolean;acting:boolean};
-type View = {hand:string;pots:string[];pot:string;board:string[];message:string;hint:string;seats:SeatView[]};
+type PortraitMotion = {
+  id: number;
+  boardFrom: number | null;
+  chipSeat: number | null;
+  winners: number[];
+};
+type View = {hand:string;pots:string[];pot:string;board:string[];message:string;hint:string;seats:SeatView[];
+  motionMode?: 'normal' | 'fast' | 'off'; motion?: PortraitMotion | null;
+};
 export function PortraitFelt({view,onSeat}:{view:View;onSeat:(index:number)=>void}) {
   const root=useRef<HTMLDivElement>(null);
   const render=useRef<ReturnType<typeof mountPortraitTable>|null>(null);

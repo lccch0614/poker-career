@@ -79,6 +79,37 @@ if(process.env.POKER_EVIDENCE_DIR){
 }
 console.log('Decision labels and split-pot summary PASS');
 
+const motionProbe=await call('Page.addScriptToEvaluateOnNewDocument',{source:`
+  window.portraitAnimations = [];
+  const animate = Element.prototype.animate;
+  Element.prototype.animate = function (...args) {
+    const animation = animate.apply(this, args);
+    queueMicrotask(() => {
+      if (animation.id.startsWith('portrait-')) window.portraitAnimations.push(animation.id);
+    });
+    return animation;
+  };
+`});
+const callOnTurn="document.querySelector('.pt-choices .call-action').click()";
+const riverDealt="[...document.querySelectorAll('.pt-board .pt-card')].filter(card=>card.dataset.card).length===5";
+await go('motion','.pt-choices');
+assert.deepEqual(await js('window.portraitAnimations'),[]);
+await js(callOnTurn);
+await wait(riverDealt);
+await wait("window.portraitAnimations.includes('portrait-board-reveal') && window.portraitAnimations.includes('portrait-pot-update')");
+await wait("!document.querySelector('.pt-choices .danger').disabled");
+await js("document.querySelector('.pt-choices .danger').click()");
+await wait("window.portraitAnimations.includes('portrait-pot-winner')");
+
+await call('Emulation.setEmulatedMedia',{features:[{name:'prefers-reduced-motion',value:'reduce'}]});
+await go('motion','.pt-choices');
+await js(callOnTurn);
+await wait(riverDealt);
+assert.deepEqual(await js('window.portraitAnimations'),[]);
+await call('Emulation.setEmulatedMedia',{features:[]});
+await call('Page.removeScriptToEvaluateOnNewDocument',{identifier:motionProbe.identifier});
+console.log('Portrait board, pot, winner and reduced motion PASS');
+
 // Start the tournament turn in a background tab, then hide and resume it again.
 await call('Page.addScriptToEvaluateOnNewDocument',{source:`
   window.testTabHidden = true;

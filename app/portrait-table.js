@@ -14,7 +14,7 @@ function cardGroup(parent, count) {
     const corner = element('b', '', node);
     const suit = element('i', '', node);
     const foot = element('small', '', node);
-    return (card = '') => {
+    const update = (card = '') => {
       if (node.dataset.card === card) return;
       node.dataset.card = card;
       const rank = card.slice(0,-1), symbol = card.slice(-1);
@@ -22,6 +22,7 @@ function cardGroup(parent, count) {
       write(corner, rank); write(suit, symbol); write(foot, rank);
       node.setAttribute('aria-label', card || '未發牌');
     };
+    return {node,update};
   });
 }
 function createSeat(parent,onSelect,index) {
@@ -37,7 +38,7 @@ function createSeat(parent,onSelect,index) {
   const hud = element('small','pt-stats',seat);
   const pocket = element('span','pt-pocket',seat);
   const cards = cardGroup(pocket,2);
-  return data => {
+  const update = data => {
     seat.dataset.slot = data.slot;
     seat.classList.toggle('folded',data.folded);
     seat.classList.toggle('acting',data.acting);
@@ -48,8 +49,9 @@ function createSeat(parent,onSelect,index) {
     wager.classList.toggle('has-chip',Boolean(data.bet));
     write(stack,data.stack);write(action,data.acting ? (index===0 ? '輪到你' : '行動中') : '');write(hud,data.stats);
     seat.title = [data.name,data.position,data.stack,data.action,data.stats].filter(Boolean).join(' · ');
-    cards.forEach((update,i)=>update(data.cards[i]));
+    cards.forEach((card,i)=>card.update(data.cards[i]));
   };
+  return {seat,stack,update};
 }
 export function mountPortraitTable(root,onSelect) {
   const surface = element('div','pt-surface',root);
@@ -65,21 +67,95 @@ export function mountPortraitTable(root,onSelect) {
   const message = element('div','pt-message',centre);
   const hint = element('div','pt-strength',surface);
   const seats = [];
+  const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)');
+  const animations = new Map();
+  let previousHand;
+  let heroWasActing = false;
+  let previousMotionId;
+
+  function cancelAnimations() {
+    for (const animation of animations.values()) animation.cancel();
+    animations.clear();
+  }
+
+  function play(node, name, keyframes, duration, delay = 0) {
+    if (!node?.animate) return;
+    animations.get(node)?.cancel();
+    const animation = node.animate(keyframes, {duration, delay, easing:'ease-out', fill:'backwards'});
+    animation.id = name;
+    animations.set(node, animation);
+    animation.onfinish = () => {
+      if (animations.get(node) === animation) animations.delete(node);
+    };
+  }
+
+  reducedMotion.addEventListener('change', cancelAnimations);
+
+  function updateMotion(view) {
+    const motion = view.motion;
+    const heroActing = view.seats[0]?.acting;
+    const sameHand = previousHand === view.hand;
+    const freshMotion = motion && motion.id !== previousMotionId;
+    const newHeroTurn = heroActing && !(sameHand && heroWasActing);
+    const hasPreviousView = previousHand !== undefined;
+    previousHand = view.hand;
+    previousMotionId = motion?.id;
+    heroWasActing = heroActing;
+
+    if (!sameHand) cancelAnimations();
+    if (!view.motionMode || view.motionMode === 'off' || reducedMotion.matches) {
+      cancelAnimations();
+      return;
+    }
+    if (!hasPreviousView) return;
+
+    const speed = view.motionMode === 'fast' ? .55 : 1;
+    const pulse = [{transform:'scale(1)'}, {transform:'scale(1.13)',offset:.35}, {transform:'scale(1)'}];
+    if (newHeroTurn) {
+      play(seats[0]?.seat, 'portrait-hero-turn', [
+        {boxShadow:'0 0 0 0 #edc14a'},
+        {boxShadow:'0 0 0 6px #edc14a55',offset:.4},
+        {boxShadow:'0 0 0 1px #edc14a'},
+      ], 320*speed);
+    }
+    if (!sameHand || !freshMotion) return;
+
+    if (motion.boardFrom !== null) {
+      for (let i=motion.boardFrom; i<view.board.length; i+=1) {
+        play(board[i].node, 'portrait-board-reveal', [
+          {opacity:0,transform:'translateY(-9px) rotateX(-55deg)'},
+          {opacity:1,transform:'translateY(0) rotateX(0)'},
+        ], 230*speed, (i-motion.boardFrom)*55*speed);
+      }
+    }
+    if (motion.chipSeat !== null && !motion.winners.length) {
+      play(amount, 'portrait-pot-update', pulse, 240*speed);
+    }
+    for (const winner of motion.winners) {
+      play(seats[winner]?.stack, 'portrait-pot-winner', pulse, 300*speed);
+    }
+  }
+
   return {
     update(view) {
       details.hidden = view.pots.length<2;
       if(details.hidden) details.open=false;
       write(lines,view.pots.join('\n'));
       write(amount,view.pot);write(message,view.message);write(hint,view.hint);
-      board.forEach((update,i)=>update(view.board[i]));
+      board.forEach((card,i)=>card.update(view.board[i]));
       if(seats.length!==view.seats.length){
         surface.querySelectorAll('.pt-seat').forEach(node=>node.remove());
         seats.length=0;
         view.seats.forEach((_,i)=>seats.push(createSeat(surface,onSelect,i)));
       }
-      view.seats.forEach((data,i)=>seats[i](data));
+      view.seats.forEach((data,i)=>seats[i].update(data));
+      updateMotion(view);
     },
-    destroy(){surface.remove()}
+    destroy(){
+      cancelAnimations();
+      reducedMotion.removeEventListener('change', cancelAnimations);
+      surface.remove();
+    }
   };
 }
 

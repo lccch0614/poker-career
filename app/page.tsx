@@ -3224,6 +3224,7 @@ export default function Home() {
         <div className={`felt table-${tableSize}-max`}>
           {mobile.portrait ? (!standardCinematic && <PortraitFelt onSeat={i=>{setSelectedSeat(i);mobile.setPanel("seat")}} view={{
             hand:game.tableId+"-"+game.handNo,pots:game.finished ? game.potSummary : game.players.some(p=>p.allIn) ? potsWithBigBlindAnte(game.players.map(p=>p.totalBet),game.players.map(p=>p.folded),game.bb,game.bigBlindAntePaid??0).filter(layer=>layer.contributors.length>1).map((layer,i)=>`${i?"邊池 "+i:"主池"} · ${fmt(layer.amount)} ${isTournament?"籌碼":"BB"}`) : [],
+            motionMode,motion:visibleMotion,
             board:game.board.map(portraitCard),pot:`${fmt(game.finished && game.showdownAwards ? game.showdownAwards.reduce((total,a)=>total+(a.refund ? 0 : a.amount),0) : pot)} ${isTournament?"籌碼":"BB"}`,
             message:game.finished ? "" : recentAction?.action || game.log[0] || game.message,hint:portraitStrength,
             seats:game.players.map((p,i)=>({

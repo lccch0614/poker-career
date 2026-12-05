@@ -15,6 +15,10 @@ function fixture(mode){
  game.players.forEach(player=>{player.streetBet=0});
  game.currentBet=0;game.minRaise=1;game.pending=game.players.map(()=>true);
  game=act(game,2,'raise',29.5);game.turn=0;
+ if(mode==='motion'){
+   game.players.forEach((player,index)=>{player.folded=index!==0 && index!==2});
+   game.pending=game.players.map((_,index)=>index===0);
+ }
  if(mode==='check'){game.currentBet=0;game.timeline=[];}
  if(mode==='blind'){game.players[0].streetBet=1;game.players[0].stack=70;}
  if(mode==='short'){game.players[0].stack=7;game.players[0].totalBet=93;}
