@@ -1,6 +1,9 @@
+import { gameAudio } from "./game-audio";
 import { MotionQueue, motionDuration, type MotionAnchor, type MotionBatch, type MotionEvent, type MotionMode } from "./table-animation";
 
+let motionOwnerSerial=0;
 export function mountTableMotion(felt: HTMLElement) {
+  const audioOwner=`table-motion:${++motionOwnerSerial}`;
   const layer=document.createElement("div");
   layer.className="table-motion-layer";
   layer.setAttribute("aria-hidden","true");
@@ -80,6 +83,7 @@ export function mountTableMotion(felt: HTMLElement) {
   }
   function cancel() {
     visualGeneration++;
+    gameAudio.cancel(audioOwner);
     clearAward();
     for(const animation of active)animation.cancel();
     active.clear();
@@ -101,21 +105,25 @@ export function mountTableMotion(felt: HTMLElement) {
   async function animate(event:MotionEvent) {
     const generation=visualGeneration;
     const duration=motionDuration(event.duration,mode,reduced.matches);
-    if(!duration || disposed || !felt.isConnected || !layer.offsetWidth)return;
+    if(disposed || !felt.isConnected || !layer.offsetWidth)return;
+    if(event.type==="HAND_END"){gameAudio.motion(event,mode,audioOwner);return;}
+    if(!duration)return;
     const source=anchor(event.from), target=anchor(event.to);
     if(!source || !target)return;
     if(event.type==="DEAL_CARD" && !target.matches(".pt-card,.card"))return;
     const card=event.type==="DEAL_CARD" || event.type==="FOLD_CARDS";
     const reveal=event.type.startsWith("REVEAL_");
     if(event.type==="SHOWDOWN") {
+      gameAudio.motion(event,mode,audioOwner);
       const cards=[...felt.querySelectorAll<HTMLElement>(".pt-seat:not(.folded) .pt-pocket .pt-card:not([data-card='🂠']),.table-seat:not(.folded) .mini-hole.revealed .card")];
       await Promise.all(cards.map(node=>flip(node,duration)));
       return;
     }
-    if(reveal) {unmask(target,event);await flip(target,duration,event);return;}
+    if(reveal) {gameAudio.motion(event,mode,audioOwner,motionDuration(event.delay,mode,reduced.matches));unmask(target,event);await flip(target,duration,event);return;}
     const from=starts.get(event.id) ?? readPoint(event.from), to=readPoint(event.to);
     starts.delete(event.id);
     if(!from || !to){unmask(target,event);return;}
+    gameAudio.motion(event,mode,audioOwner,motionDuration(event.delay,mode,reduced.matches));
     const token=document.createElement("span");
     token.className=card?"table-motion-card":"table-motion-chip";
     token.dataset.eventType=event.type;
@@ -171,8 +179,7 @@ export function mountTableMotion(felt: HTMLElement) {
   const resize=new ResizeObserver(()=>{
     if(width===felt.offsetWidth && height===felt.offsetHeight)return;
     width=felt.offsetWidth;height=felt.offsetHeight;
-    if(!width || !height)queue.reset(undefined,"reconciled");
-    else cancel();
+    queue.reset(undefined,"reconciled");
     snapshot();
   });
   resize.observe(felt);
@@ -185,7 +192,7 @@ export function mountTableMotion(felt: HTMLElement) {
     enqueue(key:string,batches:MotionBatch[],next:MotionMode){
       if(next!==mode){reset();mode=next;}
       if(width!==felt.offsetWidth || height!==felt.offsetHeight){
-        width=felt.offsetWidth;height=felt.offsetHeight;cancel();snapshot();
+        width=felt.offsetWidth;height=felt.offsetHeight;queue.reset(undefined,"reconciled");snapshot();
       }
       if(motionDuration(1,mode,reduced.matches)>0) {
         // Save geometry for a wager or pocket that disappears on the next street.
@@ -200,7 +207,7 @@ export function mountTableMotion(felt: HTMLElement) {
           const node=anchor(event.to);
           if(node?.matches(".pt-card,.card"))mask(node,event);
         }
-      } else queue.reset(key);
+      } else {queue.reset(key);gameAudio.immediate(key,batches,"off",audioOwner);}
       snapshot();
     },
     reconcile(key:string){queue.reset(key,"reconciled");snapshot();},

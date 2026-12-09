@@ -122,20 +122,25 @@ export function mountBetDock(root) {
   slider.oninput = () => view.select(Number(slider.value));
   amount.onblur = () => {
     if(amount.value.trim() && Number.isFinite(amount.valueAsNumber)) view.select(amount.valueAsNumber);
+    else if(amount.validity.badInput) view.invalid?.();
     amount.value = String(view.value);
   };
   amount.onkeydown = e => {if(e.key==='Enter') amount.blur()};
   minus.onclick = () => view.select(view.value-.5);
   plus.onclick = () => view.select(view.value+.5);
   let submitted = '';
-  function submit(action) {
+  function submit(action,button) {
     const decision = view.decision;
     if (submitted === decision) return;
-    if (action() !== false) submitted = decision;
+    if (action() !== false) {
+      submitted = decision;
+      if (!matchMedia("(prefers-reduced-motion: reduce)").matches && button.animate)
+        try { button.animate([{scale:".97"},{scale:"1"}],{duration:100}); } catch {}
+    }
   }
-  fold.onclick = () => submit(view.fold);
-  call.onclick = () => submit(view.call);
-  raise.onclick = () => submit(view.raise);
+  fold.onclick = () => submit(view.fold,fold);
+  call.onclick = () => submit(view.call,call);
+  raise.onclick = () => submit(view.raise,raise);
   hint.onclick = () => view.hint();
   return {
     update(next) {

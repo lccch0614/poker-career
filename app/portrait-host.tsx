@@ -123,7 +123,7 @@ type DockView = {
   decision:string;turn:boolean;canFold:boolean;canRaise:boolean;min:number;max:number;value:number;
   prompt:string;range:string;cost:string;foldLabel:string;callLabel:string;raiseLabel:string;hintOpen:boolean;
   presets:{id:Preset;label:string;target:number}[];preset:(id:Preset)=>void;select:(value:number)=>void;
-  fold:()=>void;call:()=>void;raise:()=>void;hint:()=>void;
+  fold:()=>void;call:()=>void;raise:()=>void;hint:()=>void;invalid?:()=>void;
 };
 export function PortraitDock({view}:{view:DockView}) {
   const root=useRef<HTMLDivElement>(null);

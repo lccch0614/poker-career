@@ -179,3 +179,27 @@ main.pt-aof[data-live=true][data-panel=""]>.aof-header{display:flex;flex:none}
 .pt-shell .pt-betdock{min-height:232px;justify-content:flex-end}
 .pt-shell .pt-betdock[data-turn=false] .pt-decision{margin-bottom:auto}
 }
+@media(max-width:700px) and (orientation:portrait){
+.pt-shell[data-panel=""]>.audio-settings,main.pt-aof[data-live=true][data-panel=""]>.audio-settings{display:block;flex:none;order:1}
+}
+
+@media(max-width:700px) and (orientation:portrait){
+/* Career updates and full session results are below the fixed first-screen betting area. */
+.pt-shell[data-panel=""]>.career-notices,.pt-shell[data-panel=""]>.career-table-summary,
+main.pt-aof[data-live=true][data-panel=""]>.career-notices,main.pt-aof[data-live=true][data-panel=""]>.career-session-summary{display:block;flex:none;order:1}
+.pt-shell[data-panel=""]>.career-notices,.pt-aof[data-panel=""]>.career-notices{display:grid}
+.career-table-summary{min-width:0}
+}
+@media(max-width:700px) and (orientation:portrait){
+.pt-shell[data-panel=""]>.mtt-hud,.pt-shell[data-panel=""]>.tournament-prizes,.pt-shell[data-panel=""]>.tournament-final{display:block;flex:none;order:1;max-height:none;overflow:visible}
+.pt-shell[data-panel=""]>.mtt-hud{display:grid}
+.pt-shell[data-panel=""]>.tournament-prizes>button,.pt-shell[data-panel=""]>.mtt-hud>button{min-height:44px}
+.pt-header .pt-meta{flex-wrap:wrap}
+}
+@media(max-width:700px) and (orientation:portrait){
+.pt-shell[data-panel=""]>.mtt-hud,.pt-shell[data-panel=""]>.tournament-prizes{width:100%;margin:0;min-width:0}
+.pt-shell.app-shell[data-panel=""]>.mtt-hud .career-field-status{display:block;grid-column:1/-1;font-size:12px;color:#ecd08e;border-top:1px solid #4e6554;padding-top:7px}
+.pt-shell.app-shell[data-panel=""]>.tournament-prizes{display:grid;gap:7px}
+.pt-shell.app-shell[data-panel=""]>.tournament-prizes .prize-detail{display:block;font-size:11px;line-height:1.5}
+.pt-shell.app-shell[data-panel=""]>.tournament-prizes button{margin:0;justify-self:start}
+}

@@ -2,6 +2,8 @@
 
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { tableEvents, motionKey, decisionEvents, cinematicLeadIn, motionDuration, SHOWDOWN_TIMING, type MotionBatch, type MotionSnapshot } from "./table-animation";
+import { gameAudio, resultCue, type Cue } from "./game-audio";
+import { AudioSettings } from "./audio-settings";
 import { mountTableMotion } from "./table-motion-dom";
 import { PortraitDock, PortraitFelt, type Preset, PortraitHeader, usePortraitTable } from "./portrait-host";
 import { createPortal } from "react-dom";
@@ -15,6 +17,8 @@ import { emptyHandTracker, emptySessionStats, settlePlayerSession, statPercent, 
 import { TOURNAMENT_BLINDS, TOURNAMENT_SPEEDS, handsUntilBlindUp, payoutShares, potsWithBigBlindAnte, prizeForPlace, recordTournamentFinishes, tournamentBigBlindAnte, tournamentBlinds, tournamentCanContinue, tournamentLevel, tournamentPhase, tournamentStandings, type TournamentFinish, type TournamentSpeed } from "./tournament";
 import { AOF_BIG_BLINDS, CASH_BIG_BLINDS, TOURNAMENT_ENTRIES, aofContinuationStake, buyAofLife, careerStakeRisk, cashCannotRebuy, closeAof, closeCash, creditReward, newCareerWallet, openAof, openCash, openTournament, rebuyCash, restoreCareerWallet, settleTournament, type CareerWallet, type CareerStakeRisk } from "./career-bankroll";
 import { careerProgress } from "./career-progress";
+import { holdings, recentCompleted, sessionFinancials, tournamentPresentation, tournamentRemainingForPresentation, type SessionFinancials } from "./career-presentation";
+import { AchievementCollection, CareerDashboard, CareerNotices, RecentLedger, SessionSummary, useCareerNotices } from "./career-ui";
 import { badBeatResult, bountyEvents } from "./reward-rules";
 import { MTT_BACKGROUND_INTERVAL_MS, MTT_ENTRIES, MTT_LEVEL_MS, MTT_PAID, completeMttBatch, completeMttRound, isMttField, mttAverage, mttClockTick, mttElapsed, mttLevel, mttPayoutShares, mttPrize, mttRemaining, mttStandings, newMttField, rebalanceMttField, restoreMttField, type MttField, type MttHighlight } from "./mtt-field";
 import { extendDecisionClock, newDecisionClock, pauseDecisionClock, restoreDecisionClock, tickDecisionClock, type TournamentDecisionClock } from "./tournament-clock";
@@ -327,11 +331,18 @@ function showdown(game: Game, runs = 1): Game {
 }
 
 // Animation is a projection of settled awards and never changes chip balances.
+function handResultCue(game:Game):"win"|"loss"|"split"|"complete"|"eliminated" {
+  const split=!!game.showdownAwards?.some(award=>!award.refund && award.winners.length>1 && award.winners.includes(0));
+  return resultCue(game.players[0].stack-game.startingStacks[0],split,!!game.tournamentFinishes && game.players[0].stack<=0) as "win"|"loss"|"split"|"complete"|"eliminated";
+}
 function publicMotionSnapshot(game: Game): MotionSnapshot {
-  const publicSeat = ({folded,streetBet,totalBet}: Pick<Seat,"folded"|"streetBet"|"totalBet">) => ({folded,streetBet,totalBet});
+  const publicSeat = ({folded,streetBet,totalBet,lastAction}: Pick<Seat,"folded"|"streetBet"|"totalBet"|"lastAction">) => {
+    const betKind:import("./table-animation").BetKind=/ALL-IN|全押/.test(lastAction)?"allin":lastAction.startsWith("跟注")?"call":lastAction.startsWith("加注")?"raise":/^(SB|BB)/.test(lastAction)?"blind":"bet";
+    return {folded,streetBet,totalBet,betKind};
+  };
   return {
     tableId:game.tableId, handNo:game.handNo, actionId:game.actionId, button:game.button,
-    street:game.street, boardCount:game.board.length, finished:game.finished,
+    street:game.street, boardCount:game.board.length, finished:game.finished,resultCue:game.finished?handResultCue(game):undefined,
     players:game.players.map(player=>({...publicSeat(player),holeCount:player.hole.length})),
     timeline:(game.timeline ?? []).map(frame=>({id:frame.id,actor:frame.actor,street:frame.street,
       boardCount:frame.board.length,players:frame.players.map(publicSeat)})),
@@ -385,17 +396,24 @@ function ShowdownContext({ context }: { context: RevealContext }) {
     <small className="peel-context-note">勝率按已亮底牌及公開牌計算，包含平分；邊池資格不同，實際派彩可能有別。</small>
   </section>;
 }
-function RiverSqueeze({ card, context, onReveal, onSkip }: { card: Card; context: RevealContext; mini?: boolean; onReveal: () => void; onSkip: () => void }) {
+function RiverSqueeze({ card, context, audioKey, onReveal, onSkip }: { card: Card; context: RevealContext; audioKey:string; mini?: boolean; onReveal: () => void; onSkip: () => void }) {
   const [peels,setPeels]=useState<PeelRect[]>([]);
   const [active,setActive]=useState<PeelRect|null>(null);
   const canvas=useRef<HTMLCanvasElement>(null);
   const completed=useRef(false);
+  const dragSerial=useRef(0);
+  const audioOwner=`squeeze:${audioKey}:${context.run??0}`;
+  useEffect(()=>()=>gameAudio.cancel(audioOwner),[audioOwner]);
   const pointer=useRef<{id:number;x:number;y:number;edge:PeelEdge;width:number;height:number}|null>(null);
   const finish=(skip=false)=>{
     if(completed.current)return;
     completed.current=true;
     pointer.current=null;
-    if(skip)onSkip();else onReveal();
+    if(skip)onSkip();else {
+      gameAudio.play(audioKey,`river:${context.run??0}`,"river","normal","cinematic-result");
+      gameAudio.haptic(audioKey,`river:${context.run??0}`,16);
+      onReveal();
+    }
   };
   useLayoutEffect(()=>{
     if(canvas.current)drawSqueezeCard(canvas.current,card.rank,RANK_LABEL[card.rank]??String(card.rank),SUIT_GLYPH[card.suit],card.suit==="h"||card.suit==="d",active?[...peels,active]:peels,active);
@@ -410,11 +428,14 @@ function RiverSqueeze({ card, context, onReveal, onSkip }: { card: Card; context
         onPointerDown={event=>{
           if(pointer.current || completed.current)return;
           const bounds=event.currentTarget.getBoundingClientRect();
+          dragSerial.current++;
           pointer.current={id:event.pointerId,x:event.clientX,y:event.clientY,edge:peelEdge((event.clientX-bounds.left)/bounds.width,(event.clientY-bounds.top)/bounds.height),width:bounds.width,height:bounds.height};
           event.currentTarget.setPointerCapture(event.pointerId);
         }} onPointerMove={event=>{
           const start=pointer.current;if(!start || start.id!==event.pointerId)return;
-          setActive(peelRect(start.edge,(event.clientX-start.x)/start.width,(event.clientY-start.y)/start.height));
+          const area=peelRect(start.edge,(event.clientX-start.x)/start.width,(event.clientY-start.y)/start.height);
+          if(area)gameAudio.play(audioKey,`squeeze:${context.run??0}:${dragSerial.current}`,"squeeze","normal",audioOwner);
+          setActive(area);
         }} onPointerUp={event=>{
           const start=pointer.current;if(!start || start.id!==event.pointerId)return;
           pointer.current=null;setActive(null);
@@ -529,6 +550,21 @@ function StandardShowdown({ presentation, fast, instant = false, squeezeEnabled,
   const winningBoard = new Set(winning.flatMap(item=>item.boardIndices));
   const remaining=awards.slice(Math.max(0,awardIndex+1)).reduce((sum,item)=>sum+item.amount,0);
   const lastAward = result && awardIndex >= awards.length - 1;
+  const audioKey=motionKey(game);
+  const cinemaOwner=`cinema:${audioKey}`;
+  useEffect(()=>()=>{gameAudio.cancel(cinemaOwner);gameAudio.cancel("cinematic-result")},[cinemaOwner]);
+  useEffect(()=>{
+    if(leading || backgrounded)return;
+    if(result && award){
+      gameAudio.play(audioKey,`cinema-award:${awardIndex}`,award.refund?"refund":"award",presentationMode,cinemaOwner);
+      if(lastAward)gameAudio.play(audioKey,"hand-result",handResultCue(game),presentationMode,cinemaOwner);
+    }else if(!covered){
+      const cue:Cue=count===5?"river":step===0?"showdown":"flip";
+      const id=count===5?`river:${stage.run}`:`cinema-stage:${step}`;
+      gameAudio.play(audioKey,id,cue,presentationMode,cinemaOwner);
+    }else if(step===0)gameAudio.play(audioKey,"cinema-stage:0","showdown",presentationMode,cinemaOwner);
+  },[audioKey,cinemaOwner,step,covered,leading,result,awardIndex,backgrounded,lastAward,count,stage.run,presentationMode]);
+
   useEffect(() => {
     if (backgrounded || leading || covered || lastAward) return;
     if (immediate) {
@@ -556,7 +592,7 @@ function StandardShowdown({ presentation, fast, instant = false, squeezeEnabled,
     } as React.CSSProperties} className={`standard-cinema ${result ? "standard-cinema-result" : ""} ${immediate?"cinema-instant":""}`}>
       <header><span>ALL-IN SHOWDOWN{boards.length > 1 ? ` · 第 ${stage.run + 1} / ${boards.length} 次` : ""}</span><strong>{result ? "逐池結算" : covered ? "揭開 RIVER" : count === 0 ? "全押對決" : count === 3 ? "FLOP · 翻牌" : count === 4 ? "TURN · 轉牌" : "RIVER · 河牌"}</strong><small>{result?"原底池":"底池"} {fmt(game.settledBets.reduce((a,b) => a+b,0))} {game.tournamentFinishes ? "籌碼" : "BB"}</small></header>
       {full && moment && <div className="standard-cinema-moment" key={`${count}-${moment.title}`} role="status"><b>{moment.title}</b><span>{moment.detail}</span></div>}
-      <div className="standard-cinema-board">{[0,1,2,3,4].map(i => covered && i === 4 ? <RiverSqueeze key={`river-${stage.run}`} card={stage.board[4]} context={{board, players: contenders.map(i => ({name:game.players[i].name, hole:game.players[i].hole})), dead, run:stage.run, runs:boards.length}} onReveal={revealCard} onSkip={onClose} /> : <div key={`${i}-${i<count}`} className={i<count && i>=startBoard.length ? "standard-cinema-flip" : ""}><CardView card={board[i]} emphasis={winning.length?winningBoard.has(i)?"winning":"unused":undefined}/></div>)}</div>
+      <div className="standard-cinema-board">{[0,1,2,3,4].map(i => covered && i === 4 ? <RiverSqueeze key={`river-${stage.run}`} audioKey={motionKey(game)} card={stage.board[4]} context={{board, players: contenders.map(i => ({name:game.players[i].name, hole:game.players[i].hole})), dead, run:stage.run, runs:boards.length}} onReveal={revealCard} onSkip={onClose} /> : <div key={`${i}-${i<count}`} className={i<count && i>=startBoard.length ? "standard-cinema-flip" : ""}><CardView card={board[i]} emphasis={winning.length?winningBoard.has(i)?"winning":"unused":undefined}/></div>)}</div>
       <div className="standard-cinema-players">{contenders.map((index, i) => {
         const win=winning.find(item=>item.seat===index);
         const leader=equities[i]===Math.max(...equities);
@@ -1706,7 +1742,7 @@ function shouldPlayAofCinematic(game: Game) {
   return game.finished && !game.players[0].folded && game.board.length === 5 && game.players.filter(p => !p.folded).length >= 2 && game.settledBets.reduce((sum, bet) => sum + bet, 0) >= 12;
 }
 
-function AofTable({ state, onChange, onExit, onCashOut, saveStatus, squeezeEnabled, onToggleSqueeze, careerBalance = 0, careerStake = 1, bankrollMessage = "", legacy = false, runInvested = 0, runReturned = 0, walletOpen = false, jackpotAmount = 0 }: { state: AofState; squeezeEnabled: boolean; onToggleSqueeze: () => void; onChange: (state: AofState) => void; onExit: () => void; onCashOut?: () => void; saveStatus: string; careerBalance?: number; careerStake?: number; bankrollMessage?: string; legacy?: boolean; runInvested?: number; runReturned?: number; walletOpen?: boolean; jackpotAmount?: number }) {
+function AofTable({ state, onChange, onExit, onCashOut, saveStatus, squeezeEnabled, onToggleSqueeze, careerBalance = 0, careerStake = 1, bankrollMessage = "", legacy = false, runInvested = 0, runReturned = 0, walletOpen = false, jackpotAmount = 0, financialSummary, sessionNotice }: { state: AofState; squeezeEnabled: boolean; onToggleSqueeze: () => void; onChange: (state: AofState) => void; onExit: () => void; onCashOut?: () => void; saveStatus: string; careerBalance?: number; careerStake?: number; bankrollMessage?: string; legacy?: boolean; runInvested?: number; runReturned?: number; walletOpen?: boolean; jackpotAmount?: number; financialSummary?: SessionFinancials|null; sessionNotice?: React.ReactNode }) {
   const mobile = usePortraitTable();
   const { game } = state;
   const standard = state.variant === "standard";
@@ -1720,16 +1756,14 @@ function AofTable({ state, onChange, onExit, onCashOut, saveStatus, squeezeEnabl
   const [hint, setHint] = useState(false);
   const [fast, setFast] = useState(false);
   const [reduced, setReduced] = useState(false);
-  const [sound, setSound] = useState(false);
   const [collectionOpen, setCollectionOpen] = useState(false);
   const [selectedHand, setSelectedHand] = useState<string | null>(null);
-  const audioRef = useRef<AudioContext | null>(null);
   useEffect(() => { setSelectedHand(null); }, [game.handNo]);
   useEffect(() => {
     const media = window.matchMedia("(prefers-reduced-motion: reduce)");
     const update = () => setReduced(media.matches);
     update(); media.addEventListener("change",update);
-    return () => { media.removeEventListener("change",update); void audioRef.current?.close(); };
+    return () => media.removeEventListener("change",update);
   }, []);
   useEffect(() => {
     if (!forcedRunoutReady(game)) return;
@@ -1747,32 +1781,13 @@ function AofTable({ state, onChange, onExit, onCashOut, saveStatus, squeezeEnabl
     const timer = window.setTimeout(() => onChange({ ...state, revealStep: reduced && !(squeezeEnabled && shouldSqueezeAof(game)) ? 5 : step+1 }), duration);
     return () => window.clearTimeout(timer);
   }, [state, revealing, step, fast, reduced, cinematic, squeezePending, onChange]);
-  useEffect(() => {
-    const ctx = audioRef.current;
-    if (!sound || !ctx || ctx.state !== "running" || !game.finished) return;
-    const oscillator = ctx.createOscillator();
-    const gain = ctx.createGain();
-    oscillator.type = "sine";
-    oscillator.frequency.value = paid ? 660 : 280+step*70;
-    gain.gain.setValueAtTime(.035,ctx.currentTime);
-    gain.gain.exponentialRampToValueAtTime(.001,ctx.currentTime+.14);
-    oscillator.connect(gain); gain.connect(ctx.destination);
-    oscillator.start(); oscillator.stop(ctx.currentTime+.15);
-  }, [sound, game.finished, game.handNo, step, paid]);
-  useEffect(() => {
-    if (!game.finished || reduced || !("vibrate" in navigator)) return;
-    if (revealing && step === 0) navigator.vibrate?.(45);
-    else if (revealing && step === 4) navigator.vibrate?.([30,45,70]);
-    else if (paid) navigator.vibrate?.(game.winners.includes(0) ? [60,40,90] : 40);
-  }, [game.finished, game.handNo, game.winners, paid, reduced, revealing, step]);
-  const toggleSound = async () => {
-    if (sound) { setSound(false); return; }
-    try {
-      if (!audioRef.current) audioRef.current = new AudioContext();
-      await audioRef.current.resume(); setSound(true);
-    } catch { setSound(false); }
+  const aofActionRequested=useRef<Game|null>(null);
+  const move = (jam: boolean) => {
+    if(game.finished || game.turn!==0 || aofActionRequested.current===game)return;
+    aofActionRequested.current=game;
+    gameAudio.accepted(motionKey(game),`action:${game.actionId}`);
+    setHint(false);onChange(aofAct(state,0,jam));
   };
-  const move = (jam: boolean) => { setHint(false); onChange(aofAct(state, 0, jam)); };
   const next = () => { setHint(false); onChange(aofNextHand(state)); };
   const startBoss = () => { setHint(false); onChange(aofStartBossRun(state)); };
   const restartRun = () => {
@@ -1820,7 +1835,7 @@ function AofTable({ state, onChange, onExit, onCashOut, saveStatus, squeezeEnabl
   const canCashOut = walletOpen && game.finished && !revealing && !state.runFinished;
   const currentStackValue = Math.round(view.players[0].stack * careerStake * 100) / 100;
   const shownBalance = revealing && !walletOpen ? Math.round((careerBalance - runReturned) * 100) / 100 : careerBalance;
-  const runNet = Math.round((runReturned + (walletOpen ? currentStackValue : 0) - runInvested) * 100) / 100;
+  const runNet = Math.round((runReturned + (walletOpen ? currentStackValue : 0) + (financialSummary?.jackpot??0) - runInvested) * 100) / 100;
   const nextLifeCost = 8 * careerStake;
   const nextLifeNeeded = paid && !state.runFinished && game.players[0].stack <= 0 && lives[0] > 0;
   const stageLabel = ["全押對決","翻開底牌","FLOP · 翻牌","TURN · 轉牌","RIVER · 河牌"][step] ?? "結果";
@@ -1832,6 +1847,9 @@ function AofTable({ state, onChange, onExit, onCashOut, saveStatus, squeezeEnabl
   const aofShell = useRef<HTMLElement>(null);
   const aofController = useRef<ReturnType<typeof mountTableMotion> | null>(null);
   const previousAof = useRef<Game | null>(null);
+  const previousAofPresentation=useRef<{key:string;step:number;paid:boolean;revealing:boolean}|null>(null);
+  const aofAudioKey=motionKey(game),aofAudioOwner=`aof-cinema:${aofAudioKey}`;
+  useEffect(()=>()=>{gameAudio.cancel(aofAudioOwner);gameAudio.cancel("cinematic-result")},[aofAudioOwner]);
   useLayoutEffect(()=>{
     const felt=aofShell.current?.querySelector<HTMLElement>(mobile.portrait?".pt-native":".aof-table");
     if(!felt || mobile.panel)return;
@@ -1842,13 +1860,34 @@ function AofTable({ state, onChange, onExit, onCashOut, saveStatus, squeezeEnabl
   useLayoutEffect(()=>{
     const previous=previousAof.current;
     previousAof.current=game;
-    if(!previous || previous===game)return;
-    if(revealing || mobile.panel){aofController.current?.reset();return;}
     const key=motionKey(game),heroTurn=game.turn===0 && !game.finished;
-    if(heroTurn)aofController.current?.reconcile(key);
+    gameAudio.setScope(key);
+    if(!previous || previous===game)return;
     const batches=tableEvents(publicMotionSnapshot(previous),publicMotionSnapshot(game),motionKey(previous)!==key);
-    aofController.current?.enqueue(key,decisionEvents(batches,heroTurn),reduced?"off":fast?"fast":"normal");
+    if(revealing || mobile.panel){
+      aofController.current?.reconcile(key);
+      if(revealing)gameAudio.immediate(key,cinematicLeadIn(batches),fast?"fast":"normal",aofAudioOwner);
+    } else {
+      if(heroTurn)aofController.current?.reconcile(key);
+      if(heroTurn)gameAudio.immediate(key,batches.map(batch=>batch.filter(event=>event.type==="DEAL_CARD"||event.type.startsWith("REVEAL_"))),fast?"fast":"normal",aofAudioOwner);
+      aofController.current?.enqueue(key,decisionEvents(batches,heroTurn),reduced?"off":fast?"fast":"normal");
+    }
+    if(heroTurn && (previous.turn!==0 || motionKey(previous)!==key))gameAudio.turn(key,`turn:${game.actionId}`);
+
   },[game, revealing, mobile.panel, fast, reduced]);
+  useEffect(()=>{
+    const prior=previousAofPresentation.current;
+    previousAofPresentation.current={key:aofAudioKey,step,paid,revealing};
+    if(!prior || prior.key!==aofAudioKey || !game.finished)return;
+    const mode=reduced?"off":fast?"fast":"normal";
+    if(revealing && (step!==prior.step || !prior.revealing)){
+      if(step===4)gameAudio.play(aofAudioKey,"river:0","river",mode,aofAudioOwner);
+      else gameAudio.play(aofAudioKey,`aof-stage:${step}`,step===0?"showdown":"flip",mode,aofAudioOwner);
+    }else if(paid && !prior.paid && prior.revealing){
+      gameAudio.play(aofAudioKey,"aof-award","award",mode,aofAudioOwner);
+      gameAudio.play(aofAudioKey,"hand-result",handResultCue(game),mode,aofAudioOwner);
+    }
+  },[game.finished,aofAudioKey,aofAudioOwner,step,paid,revealing,fast,reduced]);
   const nativeAof = mobile.portrait;
   const aofEmphasis=paid && !foldReveal?settledTableEmphasis(game):null;
   const aofRecent = nativeAof ? portraitStreetActions(game).latest : undefined;
@@ -1856,16 +1895,18 @@ function AofTable({ state, onChange, onExit, onCashOut, saveStatus, squeezeEnabl
     {mobile.portrait && <PortraitHeader heroTurn={!game.finished && game.turn===0} ui={mobile} title={standard ? "標準 AOF" : boss ? boss.name : "三命 AOF"} meta={`#${game.handNo} · 0.5 / 1 BB · Ante 0.25`} />}
     <header className="aof-header"><div><span>ALL-IN OR FOLD · {standard ? "標準牌桌" : boss ? "BOSS RUN" : "三命 RUN"}</span><h1>AOF · 4 人 · 8BB BUY-IN</h1></div><button onClick={onExit}>返回標準模式</button></header>
     <p className="aof-rules">{standard ? "0.5 / 1BB＋每人0.25BB Ante · 8BB 買入 · 籌碼跨手延續 · 對手爆倉後補入；你爆倉後可重新買入。" : "0.5 / 1BB＋每人0.25BB Ante · 籌碼跨手延續 · 每條命8BB · 爆倉先扣命，用盡三命先出局。"}{saveStatus}</p>
-    <details className="aof-bankroll" aria-label="AOF 資金狀態"><summary className="aof-bankroll-summary"><span>Bankroll <b>{fmt(shownBalance)} C</b></span><span>桌上 <b>{!walletOpen && !revealing && !legacy ? "已兌回" : `${fmt(view.players[0].stack)} BB`}</b></span><span>詳細資料</span></summary><div className="aof-bankroll-title"><div><span>CAREER BANKROLL</span><strong>{legacy ? "舊版練習局" : `盲注 ${fmt(careerStake / 2)} / ${fmt(careerStake)} C`}</strong></div><small>{saveStatus}</small></div><div className="aof-bankroll-grid"><div><span>可用 Bankroll</span><b>{fmt(shownBalance)} C</b></div><div><span>桌上可用籌碼</span><b>{!walletOpen && !revealing && !legacy ? "已兌回" : `${fmt(view.players[0].stack)} BB`}</b><small>{legacy ? "練習籌碼" : !walletOpen && !revealing ? "—" : `約 ${fmt(currentStackValue)} C`}</small></div><div><span>本 Run 已投入</span><b>{legacy ? "—" : `${fmt(runInvested)} C`}</b></div><div><span>{walletOpen ? "完手可兌回" : "已兌回"}</span><b>{legacy ? "—" : revealing ? "結算中" : walletOpen ? paid ? `${fmt(currentStackValue)} C` : "完手後計算" : `${fmt(runReturned)} C`}</b></div></div><div className="aof-bankroll-footer"><span>{legacy ? "舊版練習局不計 Bankroll；開始新 Run 後生效。" : paid ? `本 Run 盈虧 ${runNet >= 0 ? "+" : ""}${fmt(runNet)} C` : "牌局進行中 · 籌碼投入底池後，完手先計算盈虧"}</span>{canCashOut && onCashOut && <button type="button" onClick={onCashOut}>結束 Run · 兌回 {fmt(currentStackValue)} C</button>}</div>{nextLifeNeeded && !legacy && <p className="aof-life-notice">下一手補命需 {fmt(nextLifeCost)} C · {careerBalance >= nextLifeCost ? "按下一手時扣款" : "餘額不足，無法補命"}</p>}</details>{bankrollMessage && <p className="bankroll-message" role="alert">{bankrollMessage}</p>}
+    <details className="aof-bankroll" aria-label="AOF 資金狀態"><summary className="aof-bankroll-summary"><span>Bankroll <b>{fmt(shownBalance)} C</b></span><span>桌上 <b>{!walletOpen && !revealing && !legacy ? "已兌回" : `${fmt(view.players[0].stack)} BB`}</b></span><span>詳細資料</span></summary><div className="aof-bankroll-title"><div><span>CAREER BANKROLL</span><strong>{legacy ? "舊版練習局" : `盲注 ${fmt(careerStake / 2)} / ${fmt(careerStake)} C`}</strong></div><small>{saveStatus}</small></div><div className="aof-bankroll-grid"><div><span>可用 Bankroll</span><b>{fmt(shownBalance)} C</b></div><div><span>桌上可用籌碼</span><b>{!walletOpen && !revealing && !legacy ? "已兌回" : `${fmt(view.players[0].stack)} BB`}</b><small>{legacy ? "練習籌碼" : !walletOpen && !revealing ? "—" : `約 ${fmt(currentStackValue)} C`}</small></div><div><span>本 Run 已投入</span><b>{legacy ? "—" : `${fmt(runInvested)} C`}</b></div><div><span>{walletOpen ? "完手可兌回" : "已兌回"}</span><b>{legacy ? "—" : revealing ? "結算中" : walletOpen ? paid ? `${fmt(currentStackValue)} C` : "完手後計算" : `${fmt(runReturned)} C`}</b></div></div><div className="aof-bankroll-footer"><span>{legacy ? "舊版練習局不計 Bankroll；開始新 Run 後生效。" : paid ? `${walletOpen?"本 Run 暫計（含桌上籌碼）":"本 Run 盈虧"} ${runNet >= 0 ? "+" : ""}${fmt(runNet)} C` : "牌局進行中 · 籌碼投入底池後，完手先計算盈虧"}</span>{canCashOut && onCashOut && <button type="button" onClick={onCashOut}>結束 Run · 兌回 {fmt(currentStackValue)} C</button>}</div>{nextLifeNeeded && !legacy && <p className="aof-life-notice">下一手補命需 {fmt(nextLifeCost)} C · {careerBalance >= nextLifeCost ? "按下一手時扣款" : "餘額不足，無法補命"}</p>}</details>{bankrollMessage && <p className="bankroll-message" role="alert">{bankrollMessage}</p>}
     {paid && !nativeAof && jackpotAmount > 0 && <p className="bankroll-message" role="status">Bankroll 入帳 · 壞運大獎 +{fmt(jackpotAmount)} C · 牌面 {badBeatResult(game)?.board.map(card => `${RANK_LABEL[card.rank] ?? card.rank}${SUIT_GLYPH[card.suit]}`).join(" ")}</p>}<div className="aof-run-strip"><div><span>RUN</span><b>第 {state.runNo ?? 1} 局</b></div><div><span>本局手數</span><b>{state.runHands ?? 0}</b></div><div><span>連勝</span><b>{state.streak ?? 0}</b></div><div><span>娛樂 XP</span><b>{xp}</b></div></div>
     <details className="aof-settings"><summary>動畫、音效及重新開始</summary><div className="aof-playback" aria-label="AOF動畫設定">
       <button aria-pressed={!fast} onClick={() => setFast(false)}>電影節奏</button><button aria-pressed={fast} onClick={() => setFast(true)}>快速</button>
       <button aria-pressed={reduced} onClick={() => setReduced(!reduced)}>減少動態 {reduced ? "ON" : "OFF"}</button>
       <button type="button" aria-pressed={squeezeEnabled} onClick={onToggleSqueeze}>River 觸控揭牌 {squeezeEnabled ? "ON" : "OFF"}</button>
       <small>你未棄牌並進入 All-in 跑牌時，可揭開 River。</small>
-      <button aria-pressed={sound} onClick={toggleSound}>音效 {sound ? "ON" : "OFF"}</button>
+
       <button className="aof-restart" onClick={restartRun} disabled={!game.finished || revealing}>重新開始 ↻</button>
     </div></details>
+    <AudioSettings/>
+    {sessionNotice}{paid&&!revealing&&financialSummary?.closed&&<SessionSummary summary={financialSummary} hands={state.runHands}/>}
     {nativeAof ? <><PortraitFelt onSeat={i=>mobile.setPanel("aof-seat-"+i)} view={{
       hand:game.tableId+"-"+game.handNo,pots:paid?game.potSummary:[],board:displayBoard.map(portraitCard),winningBoard:aofEmphasis?.board,potLabel:paid?"原底池":"底池", pot:`${fmt(paid ? game.settledBets.reduce((a,b)=>a+b,0) : view.pot)} BB`, message:foldReveal?"娛樂揭牌 · 假設牌面":revealing?stageLabel:game.log[0] || game.message,
       hint:revealing ? [moment?.title || duel?.title,outs[contenders.indexOf(0)]?.behind ? `${outs[contenders.indexOf(0)].win.length} 反超 outs` : ""].filter(Boolean).join(" · ") : standard?"":`餘下 ${lives[0]} 條命`, seats:view.players.map((p,i)=>({
@@ -1878,7 +1919,7 @@ function AofTable({ state, onChange, onExit, onCashOut, saveStatus, squeezeEnabl
         metrics:[`推牌率 ${hudRate(stats[i].pushes,stats[i].pushOpportunities)}（${stats[i].pushOpportunities} 次機會）`,`跟全押率 ${hudRate(stats[i].calls,stats[i].callOpportunities)}（${stats[i].callOpportunities} 次機會）`],
         stats:exposed && !p.folded && equities.length ? `${view.board.length<4?"估算":""}權益 ${fmt(equities[contenders.indexOf(i)]*100)}%` : mobile.hud && stats[i].hands>0 ? `推 ${hudRate(stats[i].pushes,stats[i].pushOpportunities)} · 跟 ${hudRate(stats[i].calls,stats[i].callOpportunities)}`:"",
         cards:i===0 || exposed && !p.folded || foldReveal && winners.includes(i)?p.hole.map(portraitCard):!p.folded && !paid?p.hole.map(()=>"🂠"):[],folded:p.folded,acting:game.turn===i
-      }))}}/>{squeezePending && <RiverSqueeze card={game.board[4]} mini context={{board:view.board, players:contenders.map(i => ({name:game.players[i].name, hole:game.players[i].hole}))}} onReveal={() => onChange({ ...state, revealStep: 4 })} onSkip={() => onChange({ ...state, revealStep: 5 })} />}</> : <section className={`aof-table ${revealing ? "aof-showdown" : ""} ${revealing && cinematic ? "aof-cinematic" : ""} ${moment && cinematic && revealing ? "aof-destiny" : ""} ${paid && cinematic ? "aof-cinematic-result" : ""}`} aria-label="AOF牌桌">
+      }))}}/>{squeezePending && <RiverSqueeze audioKey={motionKey(game)} card={game.board[4]} mini context={{board:view.board, players:contenders.map(i => ({name:game.players[i].name, hole:game.players[i].hole}))}} onReveal={() => onChange({ ...state, revealStep: 4 })} onSkip={() => onChange({ ...state, revealStep: 5 })} />}</> : <section className={`aof-table ${revealing ? "aof-showdown" : ""} ${revealing && cinematic ? "aof-cinematic" : ""} ${moment && cinematic && revealing ? "aof-destiny" : ""} ${paid && cinematic ? "aof-cinematic-result" : ""}`} aria-label="AOF牌桌">
       {revealing && cinematic && <div className="aof-stage-banner" key={`${game.handNo}-${step}`}><small>SHOWDOWN 2.0</small><strong>{stageLabel}</strong><i><span style={{ width: `${((step+1)/5)*100}%` }} /></i></div>}
       {duel && cinematic && revealing && <div className={`aof-duel-tag ${duel.tone}`} key={`${game.handNo}-${view.board.length}-${duel.title}`}><b>{duel.title}</b><span>{duel.detail}</span></div>}
       {moment && cinematic && revealing && <div className={`aof-moment ${moment.tone}`} key={`${game.handNo}-${view.board.length}-${moment.title}`}><span>✦ 命運時刻</span><strong>{moment.title}</strong><small>{moment.detail}</small>{[0,1,2,3,4,5].map(i => <i key={i} style={{ "--spark": i } as React.CSSProperties} />)}</div>}
@@ -1898,7 +1939,7 @@ function AofTable({ state, onChange, onExit, onCashOut, saveStatus, squeezeEnabl
         {paid && cinematic && !reduced && winners.includes(index) && <span className="aof-award-flight" key={`award-${game.handNo}-${index}`} aria-hidden="true"><i /><i /><i /></span>}
         {winners.includes(index) && <span className="aof-payout">收池 +{fmt(game.showdownAwards ? game.showdownAwards.filter(award => !award.refund && award.winners.includes(index)).reduce((sum, award) => sum + award.share, 0) : p.stack-(game.startingStacks[index]-game.settledBets[index]))}BB</span>}
       </div>)}
-      <div className="aof-centre" data-motion-deck><b>{foldReveal ? "娛樂揭牌" : paid ? "本手結束" : `底池 ${fmt(view.pot)}BB`}</b><div className="aof-board">{[0,1,2,3,4].map(i => <div key={`${game.handNo}-${i}-${!!displayBoard[i]}-${foldReveal}`} className={`${displayBoard[i] ? "aof-flip" : ""} ${paid && !foldReveal && displayBoard[i] && winningKeys.has(cardKey(displayBoard[i])) ? "aof-card-used" : ""}`}>{squeezePending && i === 4 ? <RiverSqueeze card={game.board[4]} mini context={{board:view.board, players:contenders.map(i => ({name:game.players[i].name, hole:game.players[i].hole}))}} onReveal={() => onChange({ ...state, revealStep: 4 })} onSkip={() => onChange({ ...state, revealStep: 5 })} /> : <CardView card={displayBoard[i]} mini />}</div>)}</div><span>{foldReveal ? "假設牌面 · 不計入結果" : revealing ? stageLabel : `第 ${game.handNo} 手`}</span></div>
+      <div className="aof-centre" data-motion-deck><b>{foldReveal ? "娛樂揭牌" : paid ? "本手結束" : `底池 ${fmt(view.pot)}BB`}</b><div className="aof-board">{[0,1,2,3,4].map(i => <div key={`${game.handNo}-${i}-${!!displayBoard[i]}-${foldReveal}`} className={`${displayBoard[i] ? "aof-flip" : ""} ${paid && !foldReveal && displayBoard[i] && winningKeys.has(cardKey(displayBoard[i])) ? "aof-card-used" : ""}`}>{squeezePending && i === 4 ? <RiverSqueeze audioKey={motionKey(game)} card={game.board[4]} mini context={{board:view.board, players:contenders.map(i => ({name:game.players[i].name, hole:game.players[i].hole}))}} onReveal={() => onChange({ ...state, revealStep: 4 })} onSkip={() => onChange({ ...state, revealStep: 5 })} /> : <CardView card={displayBoard[i]} mini />}</div>)}</div><span>{foldReveal ? "假設牌面 · 不計入結果" : revealing ? stageLabel : `第 ${game.handNo} 手`}</span></div>
     </section>}
     {cinematic && exposed && equities.length > 1 && <section className="aof-equity-bars" aria-label="攤牌即時底池權益"><div><strong>底池權益</strong><small>{view.board.length < 4 ? "模擬估算" : "完整枚舉"} · 平分計入</small></div>{contenders.map((index, i) => <div className="aof-equity-row" key={index}><span>{game.players[index].name}</span><div className="aof-equity-track"><i style={{ width: `${Math.max(0, Math.min(100, equities[i] * 100))}%`, "--equity-color": ["#e7bd6c", "#77d8c2", "#8da9eb", "#df8e94"][i % 4] } as React.CSSProperties} /></div><b>{(equities[i] * 100).toFixed(1)}%</b></div>)}<p>按已亮底牌及目前公用牌計算；邊池實際分配可有不同。</p></section>}
     {outs.some(o => o.behind) && <section className="aof-outs-panel" aria-label="落後玩家的outs"><h2>{view.board.length === 3 ? "等 Turn" : "等 River"} · 落後方 OUTS</h2>{outs.map((o,i) => o.behind ? <div className="aof-outs-row" key={contenders[i]}><strong>{PLAYER_NAMES[contenders[i]]} · 反超 {o.win.length} 張／追平 {o.tie.length} 張</strong>{o.win.length > 0 && <div><b>反超</b>{o.win.map(c => <span className={c.suit === "h" || c.suit === "d" ? "red" : ""} key={cardKey(c)}>{RANK_LABEL[c.rank] ?? c.rank}{SUIT_GLYPH[c.suit]}</span>)}</div>}{o.tie.length > 0 && <div><b>追平</b>{o.tie.map(c => <span className={c.suit === "h" || c.suit === "d" ? "red" : ""} key={cardKey(c)}>{RANK_LABEL[c.rank] ?? c.rank}{SUIT_GLYPH[c.suit]}</span>)}</div>}{o.win.length+o.tie.length === 0 && <p>{view.board.length === 3 ? "下一張未能直接反超或追平；仍可能靠兩張連續好牌逆轉。" : "已無反超或追平嘅 River 牌。"}</p>}</div> : null)}<p>按目前牌型判定落後；列出下一張能超越全部對手或並列第一嘅牌。{view.board.length === 3 ? "Flop outs只代表Turn暫時領先，River仍可能被反超；不包括兩張連續好牌嘅組合。" : "Turn outs代表River最終結果。"}未揭底牌視為未知。</p></section>}
@@ -2286,6 +2327,7 @@ function HandReviewModal({ returnToTurn, history, selectedId, replayIndex, study
 
 export default function Home() {
   const mobile = usePortraitTable();
+  useEffect(()=>gameAudio.attach(),[]);
   const [aof, setAof] = useState<AofState | null>(null);
   const [aofOpen, setAofOpen] = useState(false);
   const [game, setGame] = useState<Game>(() => newHand(Array(8).fill(100), 0, 1, seededRandom(8001)));
@@ -2359,6 +2401,7 @@ export default function Home() {
   const queuedFoldKey = `${game.tableId}-${game.handNo}`;
   const queuedFold = queuedFoldHand === queuedFoldKey && !game.finished;
   const previousTable = useRef<Game | null>(null);
+  useEffect(()=>{if(entryView!=="table" && !aofOpen)gameAudio.setScope("")},[entryView,aofOpen]);
   const pendingLeadIn = useRef<{key:string;batches:MotionBatch[]}|null>(null);
   const [standardCinematic, setStandardCinematic] = useState<StandardCinematic | null>(null);
   const feltRef = useRef<HTMLDivElement>(null);
@@ -2570,7 +2613,8 @@ export default function Home() {
     const previous = previousTable.current;
     previousTable.current = game;
     const controller = motionController.current;
-    if (!started || aofOpen) { controller?.reset(); setStandardCinematic(null); return; }
+    if (!started || aofOpen) { controller?.reset(); setStandardCinematic(null); if(!aofOpen)gameAudio.setScope("");return; }
+    gameAudio.setScope(motionKey(game));
     if (!previous || previous === game) return;
     const deal = motionKey(previous) !== motionKey(game);
     if (deal) setStandardCinematic(null);
@@ -2592,9 +2636,13 @@ export default function Home() {
     } else if(mobile.panel)controller?.reconcile(key);
     else {
       const heroTurn=game.turn===0 && !game.finished;
-      if(heroTurn)controller?.reconcile(key);
+      if(heroTurn){
+        controller?.reconcile(key);
+        gameAudio.immediate(key,batches.map(batch=>batch.filter(event=>event.type==="DEAL_CARD"||event.type.startsWith("REVEAL_"))),motionMode);
+      }
       controller?.enqueue(key,decisionEvents(batches,heroTurn),motionMode);
     }
+    if(game.turn===0 && !game.finished && (previous.turn!==0 || deal))gameAudio.turn(key,`turn:${game.actionId}`);
   }, [restoreReady, started, aofOpen, game, mobile.panel, motionMode, riverSqueeze]);
 
   useEffect(() => {
@@ -3022,6 +3070,7 @@ export default function Home() {
     if(heroActionRequested.current===game)return;
     heroActionRequested.current=game;
     motionController.current?.reconcile(motionKey(game));
+    gameAudio.accepted(motionKey(game),`action:${game.actionId}`);
     const review = rateHeroDecision(game, action, target);
     setCoachReviews(previous => [review, ...previous].slice(0, 200));
     setHint(null);
@@ -3087,8 +3136,9 @@ export default function Home() {
   const mttLevelProgress = mtt ? mttElapsed(mtt, clockNow) % MTT_LEVEL_MS[tournamentSpeed] / MTT_LEVEL_MS[tournamentSpeed] : 0;
   const averageStack = mtt ? mttAverage(mtt) : game.players.filter(player => player.stack > 0).reduce((sum, player) => sum + player.stack, 0) / Math.max(1, game.players.filter(player => player.stack > 0).length);
   const paidPlaces = mtt ? mttPayoutShares() : payoutShares(tableSize);
-  const tournamentStatus = tournamentPhase(playersAbleToContinue, mtt ? MTT_ENTRIES : tableSize);
-  const standings = isTournament ? tournamentStandings(game.players.map(player => player.stack), game.tournamentFinishes ?? []) : [];
+  const displayedRemaining = tournamentRemainingForPresentation(game.startingStacks,game.players.map(p=>p.stack),game.finished,mtt?playersAbleToContinue:undefined);
+  const tournamentStatus = tournamentPhase(displayedRemaining, mtt ? MTT_ENTRIES : tableSize);
+  const standings = isTournament ? tournamentStandings(game.finished?game.players.map(player => player.stack):game.startingStacks, game.tournamentFinishes ?? []) : [];
   const heroPlace = mtt ? mtt.heroPlace ?? mttStandings(mtt).find(entry => entry.id === 0)?.place : standings.find(entry => entry.seat === 0)?.place;
   const cashStake = career.cash?.id === game.tableId ? career.cash.bb : -(career.transactions.find(tx => tx.id === `cash:${game.tableId}:buy-in`)?.amount ?? -100) / 100;
   const tournamentEntry = career.tournament?.id === game.tableId ? career.tournament.entry : -(career.transactions.find(tx => tx.id === `tournament:${game.tableId}:entry`)?.amount ?? 0);
@@ -3104,6 +3154,22 @@ export default function Home() {
     if (mode === "aof") return risk.level === "caution" ? "可以開始，但目前未夠支付完整三命；爆倉時可能無法補命。" : "額外兩條命只喺爆倉並選擇繼續時先會扣款。";
     return risk.level === "caution" ? `低於建議儲備 ${risk.recommendedEntries} 次買入；仍可自行選擇呢個級別。` : `達到建議儲備 ${risk.recommendedEntries} 次買入。`;
   };
+  const syncPending=!!mtt && game.finished && mtt.handNo<=game.handNo;
+  const fieldComplete=isTournament && playersAbleToContinue<=1 && !syncPending && (!!mtt||game.finished);
+  const finalHeroPlace=isTournament && !syncPending ? mtt ? mtt.heroPlace ?? (fieldComplete ? heroPlace??null:null) : game.tournamentFinishes?.find(entry=>entry.seat===0)?.place ?? (fieldComplete ? heroPlace??null:null) : null;
+  const noticeRemaining=displayedRemaining;
+  const noticePhase=tournamentPhase(noticeRemaining,mtt?MTT_ENTRIES:tableSize);
+  const tournamentSnapshot=useMemo(()=>isTournament ? tournamentPresentation(game.tableId,blindLevel,noticeRemaining,mtt?MTT_ENTRIES:tableSize,noticePhase,mtt?mtt.tables.filter(t=>t.length).length:1,
+    (mtt?.tables.find(t=>t.includes(0))??game.mttSeatIds??[]).join(","),finalHeroPlace,syncPending):null,
+    [isTournament,game.tableId,blindLevel,noticeRemaining,mtt,tableSize,noticePhase,game.mttSeatIds,finalHeroPlace,syncPending]);
+  const notificationScope=aofOpen&&aof?`aof:${aof.game.tableId}:${aof.runNo??1}`:entryView==="table"?game.tableId:entryView;
+  const noticeState=useCareerNotices(career,tournamentSnapshot,restoreReady&&persistenceReady&&!saveConflict,notificationScope,entryView==="home"||(!aofOpen&&game.turn!==0&&!standardCinematic&&!game.runoutPending));
+  const noticePanel=<CareerNotices {...noticeState} mode={motionMode}/>;
+  const currentSession=useMemo(()=>sessionFinancials(career,gameMode,game.tableId),[career,gameMode,game.tableId]);
+  const careerHoldings=holdings(career,{id:game.tableId,stack:hero.stack},aof?{id:`${aof.game.tableId}:${aof.runNo??1}`,stack:aof.game.players[0].stack}:undefined);
+  const recentSessions=useMemo(()=>recentCompleted(career),[career]);
+  const latestSessionHand=handHistory.find(item=>item.id.startsWith(game.tableId+"-")&&/^\d+$/.test(item.id.slice(game.tableId.length+1)));
+  const recentSummary=(summary:SessionFinancials)=>{const current=summary.id===game.tableId&&summary.mode===gameMode;return <SessionSummary summary={summary} place={current?finalHeroPlace:undefined} entrants={current&&isTournament?(mtt?MTT_ENTRIES:tableSize):undefined} fieldComplete={current?fieldComplete:undefined} hands={current?(mtt?mttSessions?.[0]?.hands:sessions[0]?.hands):undefined} stats={current?(mtt?mttSessions?.[0]:sessions[0]):undefined} onReview={current&&latestSessionHand?()=>openHandReview(latestSessionHand.id):undefined}/>;};
   const saveStatusLabel = saveStatus === "loading" ? "恢復中" : saveStatus === "saving" ? "儲存中" : saveStatus === "saved" ? "已儲存" : "同步失敗";
   const toggleAutoResume = () => { const next = !autoResume; setAutoResume(next); window.localStorage.setItem("poker-auto-resume", next ? "yes" : "no"); };
   const reviewModal = reviewOpen ? <HandReviewModal returnToTurn={mobile.portrait && started && !aofOpen && !game.finished && game.turn===0 ? ()=>{setReviewOpen(false);mobile.setPanel("")}:undefined} history={handHistory} selectedId={selectedHandId} replayIndex={replayIndex} studyMode={studyMode} onStudyMode={() => setStudyMode(value => !value)} onSelect={selectReviewHand} onReplay={setReplayIndex} onToggleFavourite={toggleFavourite} onClose={() => setReviewOpen(false)} /> : null;
@@ -3113,9 +3179,9 @@ export default function Home() {
   const mttHighlightsModal = mttHighlightsOpen && mtt ? <div className="review-overlay" role="dialog" aria-modal="true" aria-label="多桌賽精華牌局"><div className="review-modal mtt-review"><div className="review-header"><div><span>200-PLAYER TOURNAMENT</span><h2>全場關鍵牌局 · 最近 {mtt.highlights?.length ?? 0} 手</h2></div><button aria-label="關閉精華" onClick={() => setMttHighlightsOpen(false)}>×</button></div><div className="review-layout"><div className="review-list">{(mtt.highlights ?? []).map(item => <button key={item.id} className={`mtt-highlight-select ${highlightedHand?.id === item.id ? "selected" : ""}`} onClick={() => setSelectedMttHighlight(item.id)}><b>{item.label} · 第 {item.table} 桌</b><small>背景第 {item.handNo} 手 · {new Date(item.at).toLocaleTimeString("zh-HK", { hour: "2-digit", minute: "2-digit" })}</small></button>)}</div><div className="replayer mtt-highlight-detail">{highlightedHand ? <><h3>{highlightedHand.label} · 第 {highlightedHand.table} 桌</h3><p>{highlightedHand.busts.length ? `${highlightedHand.busts.map(id => `AI ${id}`).join("、")} 出局` : "大底池／決賽桌牌局"} · {highlightedHand.winners.map(id => `AI ${id}`).join("、")} 收池</p><div className="mtt-highlight-board">{highlightedHand.board.map((card, index) => <CardView key={index} card={card} mini />)}</div><div className="mtt-highlight-seats">{highlightedHand.ids.map((id, index) => <div key={id}><b>AI {id} · {fmt(highlightedHand.starting[index])} → {fmt(highlightedHand.ending[index])}</b><span>{highlightedHand.holes[index]?.map((card, slot) => <CardView key={slot} card={card} mini />)}</span></div>)}</div><div className="mtt-highlight-actions"><h4>行動紀錄</h4>{highlightedHand.actions.map((line, index) => <p key={index}>{line}</p>)}{highlightedHand.potSummary.map((line, index) => <strong key={index}>{line}</strong>)}</div></> : <p>打出背景桌關鍵牌局後，可以喺度翻查底牌、行動同收池。</p>}</div></div></div></div> : null;
   const fieldStandings = mtt ? mttStandings(mtt) : standings.map(entry => ({ id: entry.seat, place: entry.place, stack: entry.stack }));
   const tournamentInfoModal = tournamentInfoOpen && (gameMode === "tournament" || lobbyGameMode === "tournament") ? <div className="review-overlay" role="dialog" aria-modal="true" aria-label="錦標賽資訊頁"><div className="review-modal tournament-info-modal"><div className="review-header"><div><span>TOURNAMENT LOBBY</span><h2>{mtt ? "200 人多桌賽" : `${tableSize} 人單桌賽`} · 賽事資訊</h2></div><button aria-label="關閉錦標賽資訊" onClick={() => setTournamentInfoOpen(false)}>×</button></div><div className="tournament-info-content">
-    <div className="tournament-info-summary"><div><span>全場剩餘</span><strong>{playersAbleToContinue} 人</strong></div><div><span>目前名次</span><strong>第 {heroPlace ?? "—"} 名</strong></div><div><span>獎勵圈</span><strong>前 {mtt ? MTT_PAID : paidPlaces.length} 名</strong></div><div><span>獎池</span><strong>{fmt(tournamentPrizePool)} C</strong></div></div>
+    <div className="tournament-info-summary"><div><span>全場剩餘</span><strong>{displayedRemaining} 人</strong></div><div><span>{finalHeroPlace!==null?"個人最終名次":"暫列名次"}</span><strong>第 {heroPlace ?? "—"} 名</strong></div><div><span>獎勵圈</span><strong>前 {mtt ? MTT_PAID : paidPlaces.length} 名</strong></div><div><span>獎池</span><strong>{fmt(tournamentPrizePool)} C</strong></div></div>
     <section><h3>盲注結構 · {TOURNAMENT_SPEEDS[tournamentSpeed].label}</h3><p>{mtt ? `每 ${Math.round(MTT_LEVEL_MS[tournamentSpeed] / 60000)} 分鐘升盲；關頁或離開牌桌暫停` : `每 ${TOURNAMENT_SPEEDS[tournamentSpeed].handsPerLevel} 手升盲`} · 第 3 級起 BB Ante</p><div className="tournament-info-list">{TOURNAMENT_BLINDS.slice(Math.max(0, blindLevel - 2), Math.min(TOURNAMENT_BLINDS.length, blindLevel + 6)).map((blind, index) => { const level = Math.max(0, blindLevel - 2) + index + 1; return <div className={level === blindLevel ? "current" : ""} key={level}><span>Level {level}</span><b>{fmt(blind.small)} / {fmt(blind.big)}</b><small>Ante {level >= 3 ? fmt(blind.big) : "—"}</small></div>; })}</div></section>
-    <section><h3>排名 · 前 12 名</h3><div className="tournament-info-list">{fieldStandings.slice(0, 12).map(entry => <div className={entry.id === 0 ? "current" : ""} key={entry.id}><span>#{entry.place} {entry.id === 0 ? "你" : `AI ${entry.id}`}</span><b>{fmt(entry.stack)} 籌碼</b><small>{entry.stack > 0 ? `${fmt(entry.stack / (game.bigBlind ?? 1))} BB` : "OUT"}</small></div>)}{!fieldStandings.slice(0, 12).some(entry => entry.id === 0) && <div className="current"><span>#{heroPlace ?? "—"} 你</span><b>{fmt(hero.stack)} 籌碼</b></div>}</div></section>
+    <section><h3>{fieldComplete?"最終排名":"暫列及已確定名次"} · 前 12 名</h3><div className="tournament-info-list">{fieldStandings.slice(0, 12).map(entry => <div className={entry.id === 0 ? "current" : ""} key={entry.id}><span>#{entry.place} {entry.id === 0 ? "你" : `AI ${entry.id}`}</span><b>{fmt(entry.stack)} 籌碼</b><small>{entry.stack > 0 ? `${fmt(entry.stack / (game.bigBlind ?? 1))} BB` : "OUT"}</small></div>)}{!fieldStandings.slice(0, 12).some(entry => entry.id === 0) && <div className="current"><span>#{heroPlace ?? "—"} 你</span><b>{fmt(hero.stack)} 籌碼</b></div>}</div></section>
     <section><h3>獎勵結構</h3><div className="tournament-info-list">{paidPlaces.map((share, index) => <div key={index}><span>第 {index + 1} 名</span><b>{fmt(tournamentPrizePool * share / 100)} C</b><small>{fmt(share)}%</small></div>)}</div></section>
     <section><h3>{mtt ? "進行中牌桌" : "目前牌桌"}</h3><div className="tournament-info-tables">{mtt ? mtt.tables.map((table, index) => table.length ? <div key={index}><b>第 {index + 1} 桌 {table.includes(0) ? "· 你所在" : ""}</b><span>{table.length} 人 · 平均 {fmt(table.reduce((total, id) => total + mtt.stacks[id], 0) / table.length)} 籌碼</span></div> : null) : <div><b>本桌</b><span>{game.players.filter(player => player.stack > 0).length} 人 · 平均 {fmt(averageStack)} 籌碼</span></div>}</div></section>
   </div></div></div> : null;
@@ -3215,21 +3281,24 @@ export default function Home() {
       commitCareer(closed); aofRef.current = ended; setAof(ended);
       setBankrollMessage(`已兌回 ${fmt(current.game.players[0].stack * (career.aof?.bb ?? lobbyAofBb))} C 至 Bankroll。`);
     };
-    return <AofTable jackpotAmount={career.transactions.find(tx => tx.id === `aof:${aof.game.tableId}:${aof.runNo ?? 1}:bad-beat:hand-${aof.game.handNo}`)?.amount ?? 0} squeezeEnabled={riverSqueeze} onToggleSqueeze={toggleRiverSqueeze} state={aof} onChange={applyAofState} onExit={() => { setAofOpen(false); setEntryView("home"); }} onCashOut={cashOutAof} saveStatus={saveStatusLabel} careerBalance={career.balance} careerStake={firstLife ? -firstLife.amount / 8 : lobbyAofBb} bankrollMessage={bankrollMessage} legacy={!firstLife} runInvested={runInvested} runReturned={runReturned} walletOpen={walletOpen} />;
+    return <AofTable financialSummary={sessionFinancials(career,"aof",runId)} sessionNotice={noticePanel} jackpotAmount={career.transactions.find(tx => tx.id === `aof:${aof.game.tableId}:${aof.runNo ?? 1}:bad-beat:hand-${aof.game.handNo}`)?.amount ?? 0} squeezeEnabled={riverSqueeze} onToggleSqueeze={toggleRiverSqueeze} state={aof} onChange={applyAofState} onExit={() => { setAofOpen(false); setEntryView("home"); }} onCashOut={cashOutAof} saveStatus={saveStatusLabel} careerBalance={career.balance} careerStake={firstLife ? -firstLife.amount / 8 : lobbyAofBb} bankrollMessage={bankrollMessage} legacy={!firstLife} runInvested={runInvested} runReturned={runReturned} walletOpen={walletOpen} />;
   }
 
   if (entryView === "home") return <><main className="mode-home-shell"><section className="mode-home" aria-labelledby="mode-home-title">
-    <header className="mode-home-head"><span className="mode-home-kicker">POKER CAREER · 100BB</span><h1 id="mode-home-title">今晚打邊場？</h1><p>揀賽制，再設定人數、級別同難度。你嘅資金同牌局會自動保存。</p></header>
-    <div className="mode-home-wallet"><div><span>可用 Bankroll</span><strong>{fmt(career.balance)} <small>C</small></strong></div><span className={`save-indicator ${saveStatus}`}>● {saveStatusLabel}</span></div>
+    <header className="mode-home-head"><span className="mode-home-kicker">POKER CAREER · 100BB</span><h1 id="mode-home-title">職涯大廳</h1><p>查看虛擬資金、牌局及個人進度。所有模式均為單機遊戲。</p></header>
+    <CareerDashboard wallet={career} holdings={careerHoldings} saveLabel={saveStatusLabel}/>{noticePanel}
     {saveStatus === "error" && <p className="bankroll-message" role="alert">{saveFailure || "本機同步失敗，請檢查網絡。"}</p>}
     {(activeStandardTable || aof) && <section className="mode-home-continue" aria-label="繼續牌局"><h2>繼續上次牌局</h2><div>{activeStandardTable && <button onClick={() => { setEntryView("table"); setStarted(true); }}><span>{gameMode === "tournament" ? `錦標賽 · ${mtt ? "200 人" : `${tableSize} 人`}` : `Cash Game · ${tableSize} 人`}<small>第 {game.handNo} 手 · {fmt(hero.stack)}{gameMode === "tournament" ? " 籌碼" : " BB"}</small></span><span>繼續 →</span></button>}{aof && <button onClick={enterAof}>AOF · {aof.runFinished ? "查看結果" : "目前 Run"}<span>繼續 →</span></button>}</div></section>}
-    <section className="career-milestones" aria-label="職涯挑戰"><h2>職涯等級 {careerProgress(career).tier} / 4</h2><p>已參加 {careerProgress(career).total} 場；累計 3、10、25 場解鎖更高級別。首次錦標賽獲獎解鎖固定賞金賽。已玩過嘅級別會保留。</p><div className="career-milestone"><b>生涯戰績</b><span>Cash {careerProgress(career).cash} · 錦標賽 {careerProgress(career).tournaments} · 獲獎 {careerProgress(career).prizes} · AOF {careerProgress(career).aof}</span></div><h2>成就與里程碑</h2><p>以本機交易記錄計算，完成後保留。</p>{careerProgress(career).achievements.map(item => <div className="career-milestone" key={item.title}><b>{item.value >= item.goal ? "✓ " : "◇ "}{item.title}</b><span>{Math.min(item.value, item.goal)} / {item.goal} · {item.unit}</span></div>)}</section>
-    <div className="mode-home-restore"><span>{lastSavedAt ? `上次本機儲存：${new Date(lastSavedAt).toLocaleString("zh-HK", { dateStyle: "short", timeStyle: "short" })}` : "尚未有已完成嘅牌局存檔"}</span><label><input type="checkbox" checked={autoResume} onChange={toggleAutoResume} /> 下次自動返回牌桌</label></div>
-    {backupControls}<button className="career-reset" type="button" onClick={() => void resetCareer()}>重設所有存檔</button><section className="mode-home-choices" aria-label="選擇遊戲模式"><h2>開新場</h2><div className="mode-home-grid">
+    <section className="mode-home-choices" aria-label="選擇遊戲模式"><h2>開新場</h2><div className="mode-home-grid">
       <button className="mode-home-choice" onClick={() => chooseMode("cash")}><span className="mode-icon">♠</span><span className="mode-copy"><small>01 · 現金桌</small><strong>Cash Game</strong><em>2–8 人 · 100BB · 最多補碼兩次</em></span><span className="mode-arrow">→</span></button>
       <button className="mode-home-choice" onClick={() => chooseMode("tournament")}><span className="mode-icon">♛</span><span className="mode-copy"><small>02 · 賽事</small><strong>錦標賽</strong><em>單桌或 200 人 · 升盲 · 獎勵圈</em></span><span className="mode-arrow">→</span></button>
       <button className="mode-home-choice" onClick={() => chooseMode("aof")}><span className="mode-icon">♦</span><span className="mode-copy"><small>03 · 快速娛樂</small><strong>AOF Run</strong><em>4 人 · 8BB · 三條命同 Boss Run</em></span><span className="mode-arrow">→</span></button>
     </div></section>
+    <AchievementCollection wallet={career}/><RecentLedger wallet={career}/>
+    {recentSessions.length>0&&<section className="career-recent-sessions"><h2>最近完成場次</h2>{recentSessions.map(summary=><details className="career-expand" key={summary.mode+summary.id}><summary>{summary.mode==="tournament"?"錦標賽":summary.mode==="aof"?"AOF":"Cash Game"} · {summary.net>0?"+":""}{fmt(summary.net)} C</summary>{recentSummary(summary)}</details>)}</section>}
+    <AudioSettings/>
+    <div className="mode-home-restore"><span>{lastSavedAt ? `上次本機儲存：${new Date(lastSavedAt).toLocaleString("zh-HK", { dateStyle: "short", timeStyle: "short" })}` : "尚未有已完成嘅牌局存檔"}</span><label><input type="checkbox" checked={autoResume} onChange={toggleAutoResume} /> 下次自動返回牌桌</label></div>
+    <details className="career-expand"><summary>存檔及資料管理</summary>{backupControls}<button className="career-reset" type="button" onClick={() => void resetCareer()}>重設所有存檔</button></details>
     <div className="mode-home-footer"><button onClick={() => openHandReview()}>最近牌局 · {handHistory.length}/100</button>{gameMode === "tournament" && (hasActiveTable || mtt) && <button onClick={() => setTournamentInfoOpen(true)}>錦標賽資訊</button>}<button onClick={() => setLeakFinderOpen(true)}>Leak Finder</button><button onClick={openScenarioLab}>情境訓練</button></div>
   </section></main>{reviewModal}{leakModal}{scenarioModal}{mttHighlightsModal}{tournamentInfoModal}</>;
 
@@ -3280,13 +3349,14 @@ export default function Home() {
       <div className="lobby-section career-stakes" id="aof-stakes"><div className="lobby-label"><span>AOF</span><div><b>AOF 盲注級別</b><small>{lobbyAofVariant === "standard" ? "8BB 一次買入；爆倉後可重新買入" : "8BB 一條命；只喺爆倉補命時再扣款"}</small></div></div><div className="career-stake-grid" role="group" aria-label="AOF 級別">{AOF_BIG_BLINDS.map((bb, index) => <button disabled={!careerProgress(career).stakes("aof", AOF_BIG_BLINDS)[index]} title={careerProgress(career).stakes("aof", AOF_BIG_BLINDS)[index] ? "" : `職涯等級 ${index + 1} 解鎖`} key={bb} className={lobbyAofBb === bb ? "selected" : ""} aria-pressed={lobbyAofBb === bb} onClick={() => setLobbyAofBb(bb)}>{fmt(bb / 2)} / {bb}<small>{careerProgress(career).stakes("aof", AOF_BIG_BLINDS)[index] ? `${lobbyAofVariant === "standard" ? "每次買入" : "每條命"} ${bb * 8} C` : `等級 ${index + 1} 解鎖`}</small></button>)}</div><div className={`career-risk ${aofRisk.level}`} role="status" aria-live="polite"><div><b>{aofRisk.level === "comfortable" ? "資金充足" : aofRisk.level === "caution" ? "資金風險較高" : "資金不足"}</b><span>{lobbyAofVariant === "standard" ? `可支付 ${aofRisk.affordableEntries} 次買入` : `可支付 ${aofRisk.affordableEntries} 條命 · 完整三命 ${Math.floor(aofStartingBalance / aofRisk.maximumCost)} 次`}</span></div><p>開局先扣 <strong>{fmt(aofRisk.initialCost)} C</strong>{lobbyAofVariant === "run" && <> · 三命最多 <strong>{fmt(aofRisk.maximumCost)} C</strong></>}</p><small>{lobbyAofVariant === "standard" ? "每次重新買入先扣 8BB；離桌時兌回剩餘籌碼。" : riskDescription(aofRisk, "aof")}{aofStartingBalance !== career.balance && " 開新 Run 時先兌回目前桌上籌碼。"}</small></div><button className="career-aof-launch" disabled={!!aof && (!aof.game.finished || aofPresentation(aof).revealing)} onClick={startNewAof}>{aof ? `以所選級別開始新${lobbyAofVariant === "standard" ? "標準 AOF" : "三命 Run"}` : `開始${lobbyAofVariant === "standard" ? "標準 AOF" : "三命 Run"}`}</button>{aof && <button className="resume-table" onClick={enterAof}>繼續目前 AOF Run{career.aof ? ` · BB ${career.aof.bb} C` : ""}</button>}</div>
       </>}
       {setupMode !== "aof" && <>
-      <HandFilterPanel filter={handFilter} onChange={setHandFilter} tableSize={lobbySize} />
+    <HandFilterPanel filter={handFilter} onChange={setHandFilter} tableSize={lobbySize} />
       {lobbyGameMode === "tournament" && <div className="tournament-lobby-note"><b>{lobbyMtt ? "200 人多桌賽" : "單桌錦標賽"}</b><span>第 3 級起 BB Ante · 不設 Re-buy · 前 {lobbyMtt ? MTT_PAID : payoutShares(lobbySize).length} 名獲獎勵 · {lobbyMtt ? "背景桌獨立進行，錢圈前逐手同步；網頁關閉或轉到背景時會暫停賽事時鐘" : "每桌一手同步結算"}</span></div>}
       <div className="lobby-summary"><span>{lobbyGameMode === "tournament" && lobbyMtt ? "200 人 · 25 桌" : `${lobbySize} 人桌`}</span><span>{lobbyGameMode === "tournament" ? "0.5 / 1 籌碼起步" : `${fmt(lobbyCashBb / 2)} / ${lobbyCashBb} C`}</span><span>每位 {lobbyGameMode === "tournament" ? TOURNAMENT_SPEEDS[lobbyTournamentSpeed].startingStack : 100}</span><span>{lobbyGameMode === "tournament" ? `報名 ${lobbyTournamentEntry} C` : `買入 ${lobbyCashBb * 100} C · 補碼 ×2`}</span></div>
       <button className="start-table" onClick={startTable}>開始{lobbyGameMode === "tournament" ? "錦標賽" : " Cash Game"} <span>→</span></button>
       </>}
       {bankrollMessage && <p className="bankroll-message" role="alert">{bankrollMessage}</p>}
       {career.cash?.id === game.tableId && game.finished && <button className="resume-table" onClick={() => { const paid = closeCash(careerRef.current, game.tableId, game.players[0].stack); if (paid) { commitCareer(paid); setHasActiveTable(false); setBankrollMessage("已將桌上籌碼兌回 Bankroll。"); } }}>離開 Cash 桌 · 兌回 {fmt(game.players[0].stack * career.cash.bb)} C</button>}
+      {setupMode!=="aof"&&currentSession?.closed&&<details className="career-expand"><summary>最近場次結算</summary>{recentSummary(currentSession)}</details>}
       {handHistory.length > 0 && <button className="resume-table history-entry" onClick={() => openHandReview()}>牌局紀錄 · {handHistory.length}/100 手</button>}
       {mtt && (mtt.highlights?.length ?? 0) > 0 && <button className="resume-table history-entry" onClick={() => setMttHighlightsOpen(true)}>多桌賽關鍵牌局 · {mtt.highlights?.length} 手</button>}
       <div className="lobby-training-tools"><button onClick={() => setLeakFinderOpen(true)}>⌁ Leak Finder</button><button onClick={openScenarioLab}>◎ 情境訓練</button><button className={studyMode ? "active" : ""} onClick={() => setStudyMode(value => !value)}>◉ Study {studyMode ? "ON" : "OFF"}</button></div>
@@ -3343,8 +3413,8 @@ export default function Home() {
     {mobile.portrait && <PortraitHeader heroTurn={!game.finished && game.turn===0} autoFold={{enabled:handFilter.enabled,configured:hasFilterRange,
       status:!handFilter.enabled ? "關閉" : handFilter.scope==="position" ? "按位置" : `全位置 · 約 ${rangePercent(handFilter.hands)}%`,
       toggle:()=>setHandFilter(filter=>({...filter,enabled:!filter.enabled})),
-      presets:[10,25,40,100].map(size=>({size,apply:()=>setHandFilter(filter=>({...filter,scope:"global",enabled:true,hands:rangePreset(size)}))}))}} decision={(toCall>0 ? `跟注 ${fmt(Math.min(toCall,hero.stack))} ${unit}` : "可以過牌")+(timedTurnActive && tournamentClock?.turnKey===tournamentTurnKey ? ` · ${Math.ceil(tournamentClock.remainingMs/1000)} 秒`:"")} ui={mobile} title={isTournament ? (mtt?"多桌錦標賽":"單桌錦標賽") : `${tableSize} 人現金桌`}
-      meta={`${saveStatus==="error"?"儲存失敗 · ":""}#${game.handNo} · ${fmt(game.smallBlind ?? .5)} / ${fmt(game.bigBlind ?? 1)} ${isTournament?"籌碼":"BB"}${game.bigBlindAnte ? " · Ante "+fmt(game.bigBlindAnte):""} · ${STREET_LABEL[game.street]}`} />}
+      presets:[10,25,40,100].map(size=>({size,apply:()=>setHandFilter(filter=>({...filter,scope:"global",enabled:true,hands:rangePreset(size)}))}))}} decision={(toCall>0 ? `跟注 ${fmt(Math.min(toCall,hero.stack))} ${unit}` : "可以過牌")+(timedTurnActive && tournamentClock?.turnKey===tournamentTurnKey ? ` · ${Math.ceil(tournamentClock.remainingMs/1000)} 秒`:"")} ui={mobile} title={isTournament ? (mtt?(mtt.tables.filter(t=>t.length).length===1&&displayedRemaining>1?"錦標賽 · 決賽桌":"多桌錦標賽"):"單桌錦標賽") : `${tableSize} 人現金桌`}
+      meta={`${saveStatus==="error"?"儲存失敗 · ":""}#${game.handNo} · ${fmt(game.smallBlind ?? .5)} / ${fmt(game.bigBlind ?? 1)} ${isTournament?"籌碼":"BB"}${game.bigBlindAnte ? " · Ante "+fmt(game.bigBlindAnte):""} · ${STREET_LABEL[game.street]}${isTournament?` · L${blindLevel} / ${displayedRemaining}人`:""}`} />}
     <div className="three-mode-picker table-mode-picker" role="group" aria-label="切換遊戲模式">
       <button className={gameMode === "cash" ? "selected" : ""} onClick={() => openModeLobby("cash")}><b>Cash</b><small>100BB</small></button>
       <button className={gameMode === "tournament" ? "selected" : ""} onClick={() => openModeLobby("tournament")}><b>錦標賽</b><small>升盲</small></button>
@@ -3364,10 +3434,14 @@ export default function Home() {
       <div className="hand-meta"><span>第 {game.handNo} 手</span><span>{STREET_LABEL[game.street]}</span><span className={`save-status ${saveStatus}`}>● {saveStatusLabel}</span><label className="standard-motion-control">動畫 <select aria-label="標準牌桌動畫速度" value={motionMode} onChange={event => changeMotionMode(event.target.value as "normal" | "fast" | "off")}><option value="normal">正常</option><option value="fast">快速</option><option value="off">關閉</option></select></label><button type="button" aria-pressed={riverSqueeze} onClick={toggleRiverSqueeze}>River 觸控揭牌 {riverSqueeze ? "ON" : "OFF"}</button><small>你未棄牌並進入 All-in 跑牌時揭 River</small><button onClick={openLobby}>新牌桌</button></div>
     </header>
     {isTournament && <><section className="tournament-hud" aria-label="錦標賽狀態">
-      <div><span>LEVEL · {TOURNAMENT_SPEEDS[tournamentSpeed].label}</span><b>{blindLevel}</b></div><div><span>{mtt ? "此手盲注" : "盲注"}</span><b>{fmt(game.smallBlind ?? 0.5)} / {fmt(game.bigBlind ?? 1)}</b></div><div><span>BB ANTE</span><b>{game.bigBlindAnte ? fmt(game.bigBlindAnte) : "第3級起"}</b></div><div><span>下次升盲</span><b>{mtt ? blindLevel >= TOURNAMENT_BLINDS.length ? "最高級" : `${Math.floor(mttLevelRemaining / 60000)}:${String(Math.floor(mttLevelRemaining / 1000) % 60).padStart(2, "0")}` : `${blindCountdown} 手後`}</b></div><div><span>剩餘人數</span><b>{playersAbleToContinue} 人</b></div><div><span>你嘅籌碼</span><b>{fmt(hero.stack / (game.bigBlind ?? 1))} BB</b></div>
+      <div><span>LEVEL · {TOURNAMENT_SPEEDS[tournamentSpeed].label}</span><b>{blindLevel}</b></div><div><span>{mtt ? "此手盲注" : "盲注"}</span><b>{fmt(game.smallBlind ?? 0.5)} / {fmt(game.bigBlind ?? 1)}</b></div><div><span>BB ANTE</span><b>{game.bigBlindAnte ? fmt(game.bigBlindAnte) : "第3級起"}</b></div><div><span>下次升盲</span><b>{mtt ? blindLevel >= TOURNAMENT_BLINDS.length ? "最高級" : `${Math.floor(mttLevelRemaining / 60000)}:${String(Math.floor(mttLevelRemaining / 1000) % 60).padStart(2, "0")}` : `${blindCountdown} 手後`}</b></div><div><span>剩餘人數</span><b>{displayedRemaining} 人</b></div><div><span>你嘅籌碼</span><b>{fmt(hero.stack / (game.bigBlind ?? 1))} BB</b></div>
       <i><span style={{ width: `${(mtt ? mttLevelProgress : (handsPerLevel - blindCountdown + 1) / handsPerLevel) * 100}%` }} /></i>
-    </section>{mtt && <section className="mtt-hud" aria-label="多桌賽全場進度"><strong>200 人多桌賽 · {mtt.tables.filter(table => table.length).length} 桌進行中</strong><span>你暫列第 {heroPlace ?? "—"} 名 · 前 {MTT_PAID} 名有獎</span><span>{mtt.handNo <= game.handNo && game.finished ? "其他桌結算中…" : mtt.tables.filter(table => table.length).length === 1 ? "FINAL TABLE" : mttHandForHand(mtt) ? "HAND FOR HAND · 錢圈／決賽桌前逐手同步" : "背景桌獨立進行 · 轉桌只喺完手後"}</span><button type="button" onClick={() => setMttHighlightsOpen(true)}>全場精華 · {mtt.highlights?.length ?? 0}</button></section>}<section className={`tournament-prizes phase-${tournamentStatus}`} aria-label="錦標賽獎勵結構"><strong>{tournamentStatus === "complete" ? "錦標賽結束" : tournamentStatus === "bubble" ? "BUBBLE · 再淘汰 1 人入獎勵圈" : tournamentStatus === "in-the-money" ? "IN THE MONEY · 已入獎勵圈" : `獎勵圈 · 前 ${paidPlaces.length} 名`}</strong><span className="prize-detail">{(mtt ? paidPlaces.slice(0, 3) : paidPlaces).map((share, index) => `第${index + 1}名 ${tournamentPrizePool ? `${fmt(share * tournamentPrizePool / 100)} C` : `${share}點`}`).join(" · ")}{mtt ? ` · 第4–${MTT_PAID}名亦有獎` : ""}{tournamentPrizePool ? ` · 獎池 ${tournamentPrizePool} C` : " · 舊版虛擬獎勵"}</span><button type="button" onClick={() => setTournamentInfoOpen(true)}>完整賽事資訊 →</button></section></>}
+    </section>{mtt && <section className="mtt-hud" aria-label="多桌賽全場進度"><strong>200 人多桌賽 · {fieldComplete?"全場已完成":`${mtt.tables.filter(table => table.length).length} 桌進行中`}</strong><span>{finalHeroPlace!==null?`你已確定第 ${finalHeroPlace} 名`:`你暫列第 ${heroPlace??"—"} 名`} · 前 {MTT_PAID} 名有獎</span><span className="career-field-status">{mtt.handNo <= game.handNo && game.finished ? "其他桌結算中…" : mtt.tables.filter(table => table.length).length === 1 && displayedRemaining>1 ? "FINAL TABLE · 決賽桌" : fieldComplete ? "全場已結束" : mttHandForHand(mtt) ? "HAND FOR HAND · 錢圈／決賽桌前逐手同步" : "背景桌獨立進行 · 轉桌只喺完手後"}</span><button type="button" onClick={() => setMttHighlightsOpen(true)}>全場精華 · {mtt.highlights?.length ?? 0}</button></section>}<section className={`tournament-prizes phase-${tournamentStatus}`} aria-label="錦標賽獎勵結構"><strong>{tournamentStatus === "complete" ? "錦標賽結束" : tournamentStatus === "bubble" ? "BUBBLE · 再淘汰 1 人入獎勵圈" : tournamentStatus === "in-the-money" ? "全場已進入獎勵圈" : `獎勵圈 · 前 ${paidPlaces.length} 名`}</strong><span className="prize-detail">{(mtt ? paidPlaces.slice(0, 3) : paidPlaces).map((share, index) => `第${index + 1}名 ${tournamentPrizePool ? `${fmt(share * tournamentPrizePool / 100)} C` : `${share}點`}`).join(" · ")}{mtt ? ` · 第4–${MTT_PAID}名亦有獎` : ""}{tournamentPrizePool ? ` · 獎池 ${tournamentPrizePool} C` : " · 舊版虛擬獎勵"}</span><button type="button" onClick={() => setTournamentInfoOpen(true)}>完整賽事資訊 →</button></section></>}
+    {noticePanel}
+    {currentSession?.closed&&<div className="career-table-summary">{recentSummary(currentSession)}</div>}
+    {isTournament && matchOver && <section className="tournament-final" aria-label={fieldComplete?"錦標賽最終排名":"暫列及已確定名次"}><h2>{!fieldComplete ? "暫列及已確定名次 · 全場仍在進行" : "最終排名"}</h2><p>{tournamentPrizePool ? `獎池 ${tournamentPrizePool} C` : "虛擬獎勵總額 100 點"} · {TOURNAMENT_SPEEDS[tournamentSpeed].label}</p><ol>{(mtt ? mttStandings(mtt).map(entry => ({ seat: entry.id, place: entry.place })) : standings).filter(entry => !mtt || entry.place <= 30 || entry.seat === 0).map(entry => <li key={entry.seat} className={entry.seat === 0 ? "hero" : ""}><b>{!fieldComplete&&(mtt?mtt.stacks[entry.seat]>0:game.players[entry.seat]?.stack>0)?"暫列 ":""}第 {entry.place} 名</b><span>{entry.seat === 0 ? "你" : mtt ? `AI ${entry.seat}` : PLAYER_NAMES[entry.seat]}</span><strong>{entry.seat===0&&currentSession?.closed?`${fmt(currentSession.prize)} C`:!fieldComplete?"待全場結束":tournamentPrizePool ? `${fmt(mtt ? mttPrize(tournamentEntry, entry.place, mttStandings(mtt).map(item => item.place)) : prizeForPlace(entry.place, tableSize, standings) * tournamentPrizePool / 100)} C` : `${prizeForPlace(entry.place, tableSize, standings)} 點`}</strong></li>)}</ol></section>}
     <HandFilterPanel filter={handFilter} onChange={setHandFilter} currentPosition={heroPosition} tableSize={tableSize} />
+    <AudioSettings/>
 
     <section className="game-grid">
       <div className="table-wrap">
@@ -3414,7 +3488,7 @@ export default function Home() {
             cost:canRaise ? `${game.currentBet ? "加注" : "下注"}再投入 ${fmt(extra)} ${unit} · 餘下 ${fmt(hero.stack-extra)} ${unit}` : "",
             foldLabel,callLabel:toCall>0?`${callLabel} ${unit}`:callLabel,raiseLabel:`${raiseLabel} ${unit}`,
             presets:presets.map(id=>({id,label:PRESET_LABELS[id],target:raiseAmount(presetTarget(id),minTo,maxTo)})),preset,select:value=>setRaiseTo(raiseAmount(value,minTo,maxTo)),
-            fold:foldFromDock,call:callFromDock,raise:raiseFromDock,hintOpen:!!visibleHint,hint:()=>setHint(visibleHint?null:buildGtoHint(game))
+            fold:foldFromDock,call:callFromDock,raise:raiseFromDock,invalid:()=>gameAudio.feedback("invalid"),hintOpen:!!visibleHint,hint:()=>setHint(visibleHint?null:buildGtoHint(game))
           }}/> : <>
           <button className="action secondary danger" disabled={!foldEnabled} onClick={foldFromDock}>{foldLabel}</button>
           <button className="action secondary call-action" disabled={game.turn !== 0} onClick={callFromDock}>{callLabel}</button>
@@ -3423,7 +3497,7 @@ export default function Home() {
             {presets.map(id=><button key={id} className={id==="allin"?"preset-allin":undefined} disabled={!canRaise || game.turn!==0} onClick={()=>preset(id)}>{PRESET_LABELS[id]}</button>)}
           </div><div className="raise-input-row"><input aria-label="加注額滑桿" type="range" min={minTo} max={Math.max(minTo, maxTo)} step="0.5" value={effectiveRaiseTo} disabled={!canRaise || game.turn !== 0} onChange={event => setRaiseTo(Number(event.target.value))} /><label>至 <input aria-label="輸入下注總額" type="number" inputMode="decimal" min={minTo} max={maxTo} step="0.5" value={raiseDraft ?? String(selectedRaiseTo)} disabled={!canRaise || game.turn !== 0} onFocus={() => setRaiseDraft(String(selectedRaiseTo))} onChange={event => setRaiseDraft(event.target.value)} onBlur={() => { const value = Number(raiseDraft); if (raiseDraft?.trim() && Number.isFinite(value)) setRaiseTo(raiseAmount(value, minTo, maxTo)); setRaiseDraft(null); }} onKeyDown={event => { if (event.key === "Enter") event.currentTarget.blur(); }} /></label></div><small className="raise-cost">{cost}</small></div>
           <button className="action primary" disabled={!canRaise || game.turn !== 0} onClick={raiseFromDock}>{raiseLabel}</button></>}
-        </div>{visibleHint && <div className="gto-hint" aria-live="polite"><div className="hint-icon">✦</div><div className="hint-copy"><span>GTO COPILOT · 只用公開資訊</span><h3>{visibleHint.title}</h3><div className="hint-action-line"><strong>{visibleHint.action}</strong>{visibleHint.size && <b>{visibleHint.size}</b>}</div><p>{visibleHint.detail}</p><div className="hint-metrics">{visibleHint.metrics.map(metric => <i key={metric}>{metric}</i>)}</div></div><button className="hint-close" aria-label="關閉提示" onClick={() => setHint(null)}>×</button></div>}</> : <><div className="result-panel">{mobile.portrait && <div className="pt-result-summary"><strong>{handNet(game,unit)}</strong><p>{portraitResult(game,unit)}</p>{handRewards.map(tx=><small key={tx.id}>Bankroll 入帳 · {tx.kind==="bounty"?"賞金":"壞運大獎"} +{fmt(tx.amount)} C</small>)}</div>}<ResultBody key={game.handNo} className="result-copy">{mobile.portrait && <summary>派彩明細</summary>}<span>{matchOver ? isTournament ? mtt && mttRemaining(mtt) > 1 ? "你已出局" : "錦標賽結束" : "牌桌結束" : "本手結束"}</span><strong>{game.message}</strong>{isTournament && career.transactions.find(tx => tx.id === `tournament:${game.tableId}:entry`)?.bounty && bountyEvents(game, game.tableId, `hand-${game.handNo}`, game.mttSeatIds ?? game.players.map((_, seat) => seat), Math.round(tournamentEntry * 10)).map(event => <small className="jackpot-result" key={event.id}>賞金 · {event.eliminated === 0 ? "你" : `AI ${event.eliminated}`} 出局 · {event.recipients.map(recipient => `${recipient.id === 0 ? "你" : `AI ${recipient.id}`} +${fmt(recipient.cents / 100)} C`).join("、")}</small>)}{!isTournament && career.transactions.filter(tx => tx.id === `cash:${game.tableId}:bad-beat:hand-${game.handNo}`).map(tx => { const result = badBeatResult(game); return result && <small className="jackpot-result" key={tx.id}>✦ 壞運大獎 +{fmt(tx.amount)} C · 第 {result.run + 1} 次牌面 {result.board.map(card => `${RANK_LABEL[card.rank] ?? card.rank}${SUIT_GLYPH[card.suit]}`).join(" ")}</small>; })}{game.potSummary.map(line => <small key={line}>{line}</small>)}{autoNextHand && <small className="rebuy-notice">{quickFold && gameMode === "cash" ? "↻ 快速棄牌 · 結算後開下一手" : "↻ 範圍自動棄牌 · 約 2 秒後開下一手"}</small>}{autoSpectate && <small className="rebuy-notice">你已出局 · 正在完成其餘名次</small>}{studyMode && <small className="study-result-note">◉ Study Mode：已揭示包括muck牌在內嘅AI底牌</small>}{pendingRebuys.length > 0 && !matchOver && <small className="rebuy-notice">↻ {pendingRebuys.map(index => PLAYER_NAMES[index]).join("、")} 下一手自動 Re-buy 100BB</small>}{heroOut && <small className="rebuy-notice out-notice">{isTournament ? `你以第 ${heroPlace ?? "—"} 名出局${matchOver ? "" : "；AI將繼續決出冠軍"}` : career.cash?.id === game.tableId && career.balance < 100 * career.cash.bb ? "Bankroll 不足補碼；本桌已結算" : "你已用盡兩次 Re-buy，籌碼清零後正式 OUT"}</small>}{revealedAi.length > 0 && <div className="result-hands" aria-label="AI 翻開的底牌">{revealedAi.map(player => <div className={`result-hand ${player.folded ? "study-mucked" : ""}`} key={player.id}><b>{player.name}{player.folded ? " · Fold" : ""}</b><div>{player.hole.map((card, index) => <CardView key={index} card={card} mini />)}</div></div>)}</div>}{game.runoutBoards && game.runoutBoards.length > 1 && <div className="runout-boards">{game.runoutBoards.map((board, index) => <div key={index}><b>第 {index + 1} 次</b><span>{board.map(card => <CardView key={cardKey(card)} card={card} mini />)}</span></div>)}</div>}{game.street === "showdown" && game.board.length === 5 && (game.runoutBoards?.length ?? 1) === 1 && <div className={`standard-winning-five`} aria-label="勝出玩家最佳五張牌">{game.winners.map(index => <div key={index}><b>{game.players[index].name} · {HAND_LABEL[bestScore([...game.players[index].hole, ...game.board])[0]]}</b><span>{aofBestFive([...game.players[index].hole, ...game.board]).map(card => <CardView key={cardKey(card)} card={card} mini />)}</span></div>)}</div>}</ResultBody><button onClick={nextHand} disabled={!!mtt && mtt.handNo <= game.handNo}>{mtt && mtt.handNo <= game.handNo ? "全場結算中…" : matchOver ? "返回選桌" : pendingRebuys.includes(0) ? "Re-buy 100BB →" : "下一手 →"}</button></div>{isTournament && matchOver && <section className="tournament-final" aria-label="錦標賽最終排名"><h2>{mtt && mttRemaining(mtt) > 1 ? "目前名次 · 全場仍在進行" : "最終排名"}</h2><p>{tournamentPrizePool ? `獎池 ${tournamentPrizePool} C` : "虛擬獎勵總額 100 點"} · {TOURNAMENT_SPEEDS[tournamentSpeed].label}</p><ol>{(mtt ? mttStandings(mtt).map(entry => ({ seat: entry.id, place: entry.place })) : standings).filter(entry => !mtt || entry.place <= 30 || entry.seat === 0).map(entry => <li key={entry.seat} className={entry.seat === 0 ? "hero" : ""}><b>第 {entry.place} 名</b><span>{entry.seat === 0 ? "你" : mtt ? `AI ${entry.seat}` : PLAYER_NAMES[entry.seat]}</span><strong>{tournamentPrizePool ? `${fmt(mtt ? mttPrize(tournamentEntry, entry.place, mttStandings(mtt).map(item => item.place)) : prizeForPlace(entry.place, tableSize, standings) * tournamentPrizePool / 100)} C` : `${prizeForPlace(entry.place, tableSize, standings)} 點`}</strong></li>)}</ol></section>}</>}
+        </div>{visibleHint && <div className="gto-hint" aria-live="polite"><div className="hint-icon">✦</div><div className="hint-copy"><span>GTO COPILOT · 只用公開資訊</span><h3>{visibleHint.title}</h3><div className="hint-action-line"><strong>{visibleHint.action}</strong>{visibleHint.size && <b>{visibleHint.size}</b>}</div><p>{visibleHint.detail}</p><div className="hint-metrics">{visibleHint.metrics.map(metric => <i key={metric}>{metric}</i>)}</div></div><button className="hint-close" aria-label="關閉提示" onClick={() => setHint(null)}>×</button></div>}</> : <><div className="result-panel">{mobile.portrait && <div className="pt-result-summary"><strong>{handNet(game,unit)}</strong><p>{portraitResult(game,unit)}</p>{currentSession?.closed&&<button className="career-result-link" type="button" onClick={()=>document.querySelector(".career-table-summary")?.scrollIntoView({block:"start",behavior:"instant"})}>完整場次結算 ↓</button>}{handRewards.map(tx=><small key={tx.id}>Bankroll 入帳 · {tx.kind==="bounty"?"賞金":"壞運大獎"} +{fmt(tx.amount)} C</small>)}</div>}<ResultBody key={game.handNo} className="result-copy">{mobile.portrait && <summary>派彩明細</summary>}<span>{matchOver ? isTournament ? mtt && mttRemaining(mtt) > 1 ? "你已出局" : "錦標賽結束" : "牌桌結束" : "本手結束"}</span><strong>{game.message}</strong>{isTournament && career.transactions.find(tx => tx.id === `tournament:${game.tableId}:entry`)?.bounty && bountyEvents(game, game.tableId, `hand-${game.handNo}`, game.mttSeatIds ?? game.players.map((_, seat) => seat), Math.round(tournamentEntry * 10)).map(event => <small className="jackpot-result" key={event.id}>賞金 · {event.eliminated === 0 ? "你" : `AI ${event.eliminated}`} 出局 · {event.recipients.map(recipient => `${recipient.id === 0 ? "你" : `AI ${recipient.id}`} +${fmt(recipient.cents / 100)} C`).join("、")}</small>)}{!isTournament && career.transactions.filter(tx => tx.id === `cash:${game.tableId}:bad-beat:hand-${game.handNo}`).map(tx => { const result = badBeatResult(game); return result && <small className="jackpot-result" key={tx.id}>✦ 壞運大獎 +{fmt(tx.amount)} C · 第 {result.run + 1} 次牌面 {result.board.map(card => `${RANK_LABEL[card.rank] ?? card.rank}${SUIT_GLYPH[card.suit]}`).join(" ")}</small>; })}{game.potSummary.map(line => <small key={line}>{line}</small>)}{autoNextHand && <small className="rebuy-notice">{quickFold && gameMode === "cash" ? "↻ 快速棄牌 · 結算後開下一手" : "↻ 範圍自動棄牌 · 約 2 秒後開下一手"}</small>}{autoSpectate && <small className="rebuy-notice">你已出局 · 正在完成其餘名次</small>}{studyMode && <small className="study-result-note">◉ Study Mode：已揭示包括muck牌在內嘅AI底牌</small>}{pendingRebuys.length > 0 && !matchOver && <small className="rebuy-notice">↻ {pendingRebuys.map(index => PLAYER_NAMES[index]).join("、")} 下一手自動 Re-buy 100BB</small>}{heroOut && <small className="rebuy-notice out-notice">{isTournament ? `你以第 ${heroPlace ?? "—"} 名出局${matchOver ? "" : "；AI將繼續決出冠軍"}` : career.cash?.id === game.tableId && career.balance < 100 * career.cash.bb ? "Bankroll 不足補碼；本桌已結算" : "你已用盡兩次 Re-buy，籌碼清零後正式 OUT"}</small>}{revealedAi.length > 0 && <div className="result-hands" aria-label="AI 翻開的底牌">{revealedAi.map(player => <div className={`result-hand ${player.folded ? "study-mucked" : ""}`} key={player.id}><b>{player.name}{player.folded ? " · Fold" : ""}</b><div>{player.hole.map((card, index) => <CardView key={index} card={card} mini />)}</div></div>)}</div>}{game.runoutBoards && game.runoutBoards.length > 1 && <div className="runout-boards">{game.runoutBoards.map((board, index) => <div key={index}><b>第 {index + 1} 次</b><span>{board.map(card => <CardView key={cardKey(card)} card={card} mini />)}</span></div>)}</div>}{game.street === "showdown" && game.board.length === 5 && (game.runoutBoards?.length ?? 1) === 1 && <div className={`standard-winning-five`} aria-label="勝出玩家最佳五張牌">{game.winners.map(index => <div key={index}><b>{game.players[index].name} · {HAND_LABEL[bestScore([...game.players[index].hole, ...game.board])[0]]}</b><span>{aofBestFive([...game.players[index].hole, ...game.board]).map(card => <CardView key={cardKey(card)} card={card} mini />)}</span></div>)}</div>}</ResultBody><button onClick={nextHand} disabled={!!mtt && mtt.handNo <= game.handNo}>{mtt && mtt.handNo <= game.handNo ? "全場結算中…" : matchOver ? "返回選桌" : pendingRebuys.includes(0) ? "Re-buy 100BB →" : "下一手 →"}</button></div></>}
       </div>
 
       <aside className="side-panel">
