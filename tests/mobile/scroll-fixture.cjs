@@ -3,7 +3,7 @@ for(const ext of ['.ts','.tsx'])require.extensions[ext]=(m,f)=>{
  let src=fs.readFileSync(f,'utf8');if(f.endsWith('/app/page.tsx'))src+='\nexport {newHand,newAof,showdown,act,madeHandText,handNet,hudRate};';
  m._compile(ts.transpileModule(src,{compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022,jsx:ts.JsxEmit.ReactJSX,esModuleInterop:true}}).outputText,f)
 };
-const {newHand,newAof,showdown,act,madeHandText,handNet,hudRate}=require(root+'/app/page.tsx'),{newCareerWallet}=require(root+'/app/career-bankroll.ts'),{emptySessionStats}=require(root+'/app/session-stats.ts'),assert=require('node:assert/strict');
+const {newHand,newAof,showdown,act,madeHandText,handNet,hudRate}=require(root+'/app/page.tsx'),{newCareerWallet,openCash,closeCash,rebuyCash,openTournament,settleTournament,openAof,buyAofLife,closeAof,creditReward}=require(root+'/app/career-bankroll.ts'),{emptySessionStats}=require(root+'/app/session-stats.ts'),assert=require('node:assert/strict');
 const c=(rank,suit)=>({rank,suit});
 const holes=[c(13,'h'),c(10,'h')],board=[c(14,'d'),c(11,'d'),c(6,'d'),c(11,'h')];
 assert.equal(madeHandText(holes,board),'一對 J · 公共牌成對');assert.equal(madeHandText([c(11,'s'),c(2,'s')],board.slice(0,3)),'一對 J · 底牌參與成對');
@@ -57,18 +57,70 @@ function fixture(mode){
    game.players.forEach((p,i)=>{p.hole=[c(i+2,'c'),c(i+6,'s')];p.stack=0;p.allIn=i!==3;p.folded=i===3;p.totalBet=game.startingStacks[i]});
    game=showdown(game);
  }
- let aof;if(mode==='aof'){aof=newAof();aof.game.turn=0;}
+ let aof,career=newCareerWallet(),mtt;let careerMode=null;
+ if(mode==='aof'){aof=newAof();aof.game.turn=0;}
  if(mode==='aof-squeeze'){
    aof=newAof();aof.game=newHand([8,8,8,8],1,2,()=>.35,undefined,'aof-squeeze',.25);
    aof.game.players.forEach(p=>{p.stack=0;p.allIn=true;p.totalBet=8});
    aof.game=showdown(aof.game);aof.revealStep=3;
  }
- return {version:2,career:newCareerWallet(),savedAt:Date.now(),started:true,hasActiveTable:true,handFilter:{enabled:mode==='motion-auto-fold',scope:'global',hands:mode==='motion-auto-fold'?['AA']:[],positionHands:{}},game,gameMode:['watch','tournament','motion-tournament','motion-ready-tournament'].includes(mode)?'tournament':'cash',lobbySize:game.players.length,difficulty:'casual',sessions:game.players.map(()=>emptySessionStats()),handHistory:[],coachReviews:[],profitHistory:[],aof,aofOpen:!!aof};
+ if(mode==='career-dashboard'){
+   career=openCash(career,'past-cash',1);career=closeCash(career,'past-cash',120);
+   career=openTournament(career,'past-tourney',20,2);career=settleTournament(career,'past-tourney',1);
+   career=openAof(career,'past-aof',1);career=closeAof(career,'past-aof',3);
+   career=openCash(career,game.tableId,1);
+ }
+ if(mode==='career-cash-result'){
+   game=newHand([100,100],0,4,()=>.42,undefined,'career-cash-result');
+   while(!game.finished)game=act(game,game.turn,'fold');
+   career=openCash(career,game.tableId,1);career=rebuyCash(career,game.tableId);
+   career=closeCash(career,game.tableId,game.players[0].stack);
+ }
+ if(['career-tournament-result','career-bounty-result','career-mtt-eliminated'].includes(mode)){
+   careerMode='tournament';
+   game=mode==='career-bounty-result'?newHand([100,200,0],0,8,()=>.42,[2,2,2],mode,0,.5,1,0,[{seat:2,place:3,handNo:7}]):newHand([100,100],0,8,()=>.42,[2,2],mode,0,.5,1,0,[]);
+   game.board=[c(2,'h'),c(5,'c'),c(9,'s'),c(11,'d'),c(13,'h')];
+   game.players[0].hole=mode==='career-tournament-result'?[c(14,'s'),c(14,'d')]:[c(3,'s'),c(4,'d')];
+   game.players[1].hole=[c(12,'s'),c(12,'d')];
+   game.players.forEach((p,i)=>{p.stack=i===1&&mode==='career-bounty-result'?100:0;p.totalBet=i<2?100:0;p.streetBet=0;p.allIn=i<2;p.folded=i>=2});
+   game=showdown(game);
+   const bounty=mode==='career-bounty-result';
+   career=openTournament(career,game.tableId,20,mode==='career-mtt-eliminated'?200:bounty?3:2,bounty);
+   if(bounty)career=creditReward(career,'tournament',game.tableId,'prior-opponent','bounty',2);
+   if(mode==='career-mtt-eliminated'){
+     const {newMttField}=require(root+'/app/mtt-field.ts');mtt=newMttField(100);
+     const alive=Array.from({length:31},(_,i)=>i+1);
+     mtt.stacks=mtt.stacks.map((v,i)=>alive.includes(i)?i===1?17000:100:0);
+     mtt.tables=[alive.slice(0,8),alive.slice(8,16),alive.slice(16,24),alive.slice(24)];
+     mtt.finishes=[{id:0,place:32,handNo:8},...Array.from({length:168},(_,i)=>({id:i+32,place:i+33,handNo:7}))];
+     mtt.heroPlace=32;mtt.handNo=9;mtt.buttons=mtt.tables.map(t=>t[0]);mtt.tableHands=mtt.tables.map(()=>0);game.mttSeatIds=[0,1];
+     career=settleTournament(career,game.tableId,32);
+   }else career=settleTournament(career,game.tableId,game.players[0].stack>0?1:2);
+ }
+ if(mode==='career-blind'){
+   careerMode='tournament';game=newHand([100,100],1,8,()=>.42,[2,2],mode,0,.5,1,0,[]);
+   while(!game.finished)game=act(game,game.turn,'fold');
+   career=openTournament(career,game.tableId,20,2);
+ }
+ if(mode==='career-final-table'){
+   careerMode='tournament';game=newHand(Array(8).fill(2500),0,1,()=>.42,Array(8).fill(2),mode,0,.5,1,0,[]);
+   game.mttSeatIds=[0,1,2,3,4,5,6,7];
+   const {newMttField}=require(root+'/app/mtt-field.ts');mtt=newMttField(100);
+   mtt.stacks=mtt.stacks.map((_,i)=>i<8?2500:0);mtt.tables=[[0,1,2,3,4,5,6,7]];
+   mtt.finishes=Array.from({length:192},(_,i)=>({id:i+8,place:i+9,handNo:1}));mtt.buttons=[0];mtt.tableHands=[0];career=openTournament(career,game.tableId,20,200);
+ }
+ if(mode==='career-aof-result'){
+   aof=newAof();aof.game=newHand([8,8,8,8],0,3,()=>.42,undefined,'career-aof-result',.25);
+   while(!aof.game.finished)aof.game=act(aof.game,aof.game.turn,'fold');
+   aof.runFinished=true;aof.cashOutEarly=true;aof.revealStep=5;aof.runHands=3;
+   const id=aof.game.tableId+':1';career=openAof(career,id,1);career=buyAofLife(career,id);career=closeAof(career,id,aof.game.players[0].stack);
+ }
+ return {version:2,career,mtt,savedAt:Date.now(),started:true,hasActiveTable:true,handFilter:{enabled:mode==='motion-auto-fold',scope:'global',hands:mode==='motion-auto-fold'?['AA']:[],positionHands:{}},game,gameMode:careerMode??(['watch','tournament','motion-tournament','motion-ready-tournament'].includes(mode)?'tournament':'cash'),lobbySize:game.players.length,difficulty:'casual',sessions:game.players.map(()=>emptySessionStats()),handHistory:[],coachReviews:[],profitHistory:[],aof,aofOpen:!!aof};
 }
 const server=require('http').createServer((req,res)=>{
  const u=new URL(req.url,'http://localhost');let f=path.join(root,'dist',u.pathname==='/'?'index.html':u.pathname);
  if(!f.startsWith(path.join(root,'dist')+path.sep)||!fs.existsSync(f)||!fs.statSync(f).isFile()) {res.writeHead(404);return res.end()}
- let data=fs.readFileSync(f);if(u.pathname==='/'&&u.searchParams.has('mode')){let save=fixture(u.searchParams.get('mode'));data=data.toString().replace('<head>','<head><script>localStorage.clear();localStorage.setItem("poker-auto-resume","yes");localStorage.setItem("poker-river-squeeze","yes");if(location.search.includes("motion-squeeze"))localStorage.setItem("poker-standard-motion","off");if(location.search.includes("motion-allin-fast"))localStorage.setItem("poker-standard-motion","fast");if(location.search.includes("motion-skip"))localStorage.setItem("poker-river-squeeze","no");if(location.search.includes("motion-quick-fold"))localStorage.setItem("poker-quick-fold","yes");localStorage.setItem("poker-career-save:/",'+JSON.stringify(JSON.stringify({updatedAt:Date.now(),state:save}))+')</script>')}
+ let data=fs.readFileSync(f);if(u.pathname==='/'&&u.searchParams.has('mode')){let save=fixture(u.searchParams.get('mode'));data=data.toString().replace('<head>','<head><script>localStorage.clear();localStorage.setItem("poker-auto-resume",location.search.includes("career-dashboard")?"no":"yes");localStorage.setItem("poker-river-squeeze","yes");if(location.search.includes("motion-squeeze"))localStorage.setItem("poker-standard-motion","off");if(location.search.includes("motion-allin-fast"))localStorage.setItem("poker-standard-motion","fast");if(location.search.includes("motion-skip"))localStorage.setItem("poker-river-squeeze","no");if(location.search.includes("motion-quick-fold"))localStorage.setItem("poker-quick-fold","yes");localStorage.setItem("poker-career-save:/",'+JSON.stringify(JSON.stringify({updatedAt:Date.now(),state:save}))+')</script>')}
  res.setHeader('Content-Type',f.endsWith('js')?'text/javascript':f.endsWith('css')?'text/css':'text/html');res.end(data);
 });
 server.listen(0,'127.0.0.1',()=>process.send(server.address().port));
