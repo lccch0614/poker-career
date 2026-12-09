@@ -3,7 +3,7 @@ const test=require('node:test');
 const fs=require('node:fs');
 const ts=require('typescript');
 require.extensions['.ts']=(mod,filename)=>mod._compile(ts.transpileModule(fs.readFileSync(filename,'utf8'),{compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022}}).outputText,filename);
-const {tableEvents,motionKey,motionDuration,MotionQueue}=require('../app/table-animation.ts');
+const {tableEvents,motionKey,motionDuration,MotionQueue,decisionEvents,cinematicLeadIn}=require('../app/table-animation.ts');
 const seat=(streetBet=0,totalBet=streetBet,folded=false)=>({streetBet,totalBet,folded,holeCount:2});
 const game=(overrides={})=>({tableId:'table',handNo:1,actionId:0,button:0,street:'preflop',boardCount:0,players:[seat(.5),seat(1),seat(0)],timeline:[],finished:false,...overrides});
 const frame=(id,actor,street,players,board=[])=>({id,actor,street,players,boardCount:board.length});
@@ -69,4 +69,36 @@ test('same-hand cancellation remembers event IDs and bounds queued batches',asyn
   assert.deepEqual(queue.enqueue(key,overflow),[]);
   await Promise.resolve();
   assert.equal(played,0);
+});
+
+test('hero readiness discards essential backlog while retaining current wager and cinematic only retains lead-in',()=>{
+  const before=game(),after=game({handNo:2});
+  const events=tableEvents(before,after,true);
+  assert(decisionEvents(events,true).flat().every(event=>event.type==='PLAYER_BET'));
+  assert.equal(decisionEvents(events,false),events);
+  assert(cinematicLeadIn(events).flat().every(event=>['PLAYER_BET','COLLECT_BETS'].includes(event.type)));
+});
+test('settlement lifecycle scopes completion and bounded reconciliation to one hand',async()=>{
+  let finish;
+  const queue=new MotionQueue(()=>new Promise(resolve=>finish=resolve),()=>finish?.());
+  const one=game(),key=motionKey(one),two=game({handNo:2});
+  queue.enqueue(key,[tableEvents(null,one,true)[0]]);
+  assert.equal(queue.state.status,'playing');
+  const waiting=queue.whenSettled(key,1000);
+  await Promise.resolve();finish();
+  assert.deepEqual(await waiting,{key,status:'completed'});
+  queue.enqueue(motionKey(two),[tableEvents(null,two,true)[0]]);
+  const timeout=queue.whenSettled(motionKey(two),5);
+  assert.deepEqual(await timeout,{key:motionKey(two),status:'reconciled'});
+  assert.equal((await queue.whenSettled(key)).status,'reconciled');
+});
+
+test('award events retain only winning card indices for each actual recipient',()=>{
+  const before=game({street:'river',boardCount:5});
+  const awards=[{run:0,layer:0,amount:10,winners:[0],share:10,refund:false,highlights:[{seat:0,holeIndices:[0],boardIndices:[0,1,2,3]}]},{run:0,layer:1,amount:3,winners:[1],share:3,refund:true}];
+  const after=game({finished:true,street:'showdown',boardCount:5,actionId:4,showdownAwards:awards});
+  const events=tableEvents(before,after,false).flat();
+  const win=events.find(event=>event.type==='POT_AWARD'),refund=events.find(event=>event.type==='REFUND_CHIPS');
+  assert.deepEqual(win.winningHole,[0]);assert.deepEqual(win.winningBoard,[0,1,2,3]);
+  assert.equal(refund.winningHole,undefined);assert.equal(refund.winningBoard,undefined);
 });

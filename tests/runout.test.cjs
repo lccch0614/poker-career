@@ -3,10 +3,10 @@ const fs = require('node:fs');
 const ts = require('typescript');
 for (const ext of ['.ts', '.tsx']) require.extensions[ext] = (mod, filename) => {
   let source = fs.readFileSync(filename, 'utf8');
-  if (filename.endsWith('/app/page.tsx')) source += '\nexport { newHand, act, mayRaise, forcedRunoutReady, advanceStreet, showdown, shouldPlayStandardCinematic, shouldSqueezeRunout, shouldShowHeroAllIn, runoutStages, ShowdownContext, StandardShowdown, allInEvDelta, buildHandRecord, HandReviewModal, opponentHoleVisible, raiseAmount, awardUncontested, isRecoverablePokerState, CardView, settlementFlights, madeHandText, handNet, hudRate, winnerText, portraitResult, portraitStreetActions };';
+  if (filename.endsWith('/app/page.tsx')) source += '\nexport { newHand, act, mayRaise, forcedRunoutReady, advanceStreet, showdown, shouldPlayStandardCinematic, shouldSqueezeRunout, shouldShowHeroAllIn, runoutStages, ShowdownContext, StandardShowdown, allInEvDelta, buildHandRecord, HandReviewModal, opponentHoleVisible, raiseAmount, awardUncontested, isRecoverablePokerState, CardView, settlementFlights, madeHandText, handNet, hudRate, winnerText, portraitResult, portraitStreetActions, winningPresentation, settledTableEmphasis };';
   mod._compile(ts.transpileModule(source, { compilerOptions: { module: ts.ModuleKind.CommonJS, jsx: ts.JsxEmit.ReactJSX, target: ts.ScriptTarget.ES2022 } }).outputText, filename);
 };
-const { newHand, act, mayRaise, forcedRunoutReady, advanceStreet, showdown, shouldPlayStandardCinematic, shouldSqueezeRunout, shouldShowHeroAllIn, runoutStages, ShowdownContext, StandardShowdown, allInEvDelta, buildHandRecord, HandReviewModal, opponentHoleVisible, raiseAmount, awardUncontested, isRecoverablePokerState, CardView, settlementFlights, madeHandText, handNet, hudRate, winnerText, portraitResult, portraitStreetActions } = require('../app/page.tsx');
+const { newHand, act, mayRaise, forcedRunoutReady, advanceStreet, showdown, shouldPlayStandardCinematic, shouldSqueezeRunout, shouldShowHeroAllIn, runoutStages, ShowdownContext, StandardShowdown, allInEvDelta, buildHandRecord, HandReviewModal, opponentHoleVisible, raiseAmount, awardUncontested, isRecoverablePokerState, CardView, settlementFlights, madeHandText, handNet, hudRate, winnerText, portraitResult, portraitStreetActions, winningPresentation, settledTableEmphasis } = require('../app/page.tsx');
 for (const runs of [1, 2, 3]) {
   let game = { ...newHand([20, 20], 0, 1, () => .41), allowRunouts: true };
   game = act(game, game.turn, 'raise', 20);
@@ -387,3 +387,37 @@ while(streetGame.street==='flop')streetGame=act(streetGame,streetGame.turn,'chec
 assert.equal(streetGame.street,'turn');
 assert.equal(portraitStreetActions(streetGame).latest,undefined);
 assert(streetGame.players.every(p=>p.streetBet===0));
+
+const splitAward=tiedResult.showdownAwards.find(award=>!award.refund && award.layer===0);
+const boardOnly=winningPresentation(tiedResult,splitAward,tiedResult.board);
+assert.deepEqual(boardOnly.map(win=>win.holeIndices),[[],[],[]]);
+assert(boardOnly.every(win=>win.boardIndices.length===5));
+assert.equal(settledTableEmphasis(tiedResult).seats[0].winner,true);
+assert.deepEqual(winningPresentation(returned,returned.showdownAwards.find(a=>a.refund),returned.board),[]);
+for(const award of multi.showdownAwards.filter(a=>!a.refund)){
+  const highlights=winningPresentation(multi,award,multi.board);
+  assert.deepEqual(highlights.map(x=>x.seat),award.winners);
+  assert(highlights.every(x=>x.five.length===5 && x.holeIndices.length+x.boardIndices.length===5 && x.amount===award.share));
+}
+const ranks=(values,suits)=>values.map((rank,i)=>cardOf(rank,suits[i]));
+const combinations=[
+  [[14,13],[9,7,5,3,2],['c','d'],['s','h','c','d','h']],
+  [[14,14],[9,7,5,3,2],['c','d'],['s','h','c','d','h']],
+  [[14,13],[14,13,5,3,2],['c','d'],['s','h','c','d','h']],
+  [[14,14],[14,7,5,3,2],['c','d'],['s','h','c','d','h']],
+  [[14,13],[12,11,10,3,2],['c','d'],['s','h','c','d','h']],
+  [[14,13],[9,7,5,3,2],['h','h'],['h','h','h','d','s']],
+  [[14,14],[14,7,7,3,2],['c','d'],['s','h','c','d','h']],
+  [[14,14],[14,14,5,3,2],['c','d'],['s','h','c','d','h']],
+  [[14,13],[12,11,10,3,2],['h','h'],['h','h','h','d','s']],
+];
+const categories=[];
+for(const [holeRanks,boardRanks,holeSuits,boardSuits] of combinations){
+  const hole=ranks(holeRanks,holeSuits),board=ranks(boardRanks,boardSuits);
+  const example={...tiedResult,players:[{...tiedResult.players[0],hole}]};
+  const [highlight]=winningPresentation(example,{run:0,layer:0,amount:1,winners:[0],share:1,refund:false},board);
+  assert.equal(highlight.five.length,5);
+  assert.equal(highlight.holeIndices.length+highlight.boardIndices.length,5);
+  categories.push(highlight.category);
+}
+assert.equal(new Set(categories).size,9);
