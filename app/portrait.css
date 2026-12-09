@@ -168,3 +168,14 @@ main.pt-aof[data-live=true][data-panel=""]>.pt-native{height:max(400px,calc(100d
 @media(max-width:700px) and (orientation:portrait){
 main.pt-aof[data-live=true][data-panel=""]>.aof-header{display:flex;flex:none}
 }
+@media(max-width:700px) and (orientation:portrait){
+.pt-deck{position:absolute;top:5%;left:50%;width:16px;height:22px;transform:translateX(-50%);background:repeating-linear-gradient(45deg,#263f32,#263f32 3px,#b79a60 3px,#b79a60 4px);border:1px solid #ddc78e;border-radius:3px;box-shadow:2px 2px #635238;pointer-events:none}
+.pt-seat .pt-pocket .pt-card-back{width:13px;height:19px;background:repeating-linear-gradient(45deg,#594a28,#594a28 3px,#c5a74c 3px,#c5a74c 4px);border:1px solid #e1c37a;box-shadow:1px 1px 2px #0007}
+.pt-seat .pt-pocket .pt-card-back b,.pt-seat .pt-pocket .pt-card-back i,.pt-seat .pt-pocket .pt-card-back small{display:none}
+.pt-seat:has(.pt-card-back) .pt-pocket{gap:1px}
+}
+@media(max-width:700px) and (orientation:portrait){
+/* Keep the felt anchored while the next AI acts; hide invalid controls but reserve the dock. */
+.pt-shell .pt-betdock{min-height:232px;justify-content:flex-end}
+.pt-shell .pt-betdock[data-turn=false] .pt-decision{margin-bottom:auto}
+}

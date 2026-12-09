@@ -17,16 +17,19 @@ function cardGroup(parent, count) {
     return (card = '') => {
       if (node.dataset.card === card) return;
       node.dataset.card = card;
-      const rank = card.slice(0,-1), symbol = card.slice(-1);
+      const back = card==='🂠';
+      node.classList.toggle('pt-card-back',back);
+      const rank = back?'':card.slice(0,-1), symbol = back?'':card.slice(-1);
       node.classList.toggle('red', symbol === '♥' || symbol === '♦');
       write(corner, rank); write(suit, symbol); write(foot, rank);
-      node.setAttribute('aria-label', card || '未發牌');
+      node.setAttribute('aria-label', back?'隱藏的牌':card || '未發牌');
     };
   });
 }
 function createSeat(parent,onSelect,index) {
   const seat = element('button','pt-seat',parent);
   seat.type = 'button';
+  seat.dataset.motionSeat=String(index);
   seat.onclick = () => onSelect(index);
   element('span','pt-avatar',seat).setAttribute('aria-hidden','true');
   const badge = element('span','pt-position',seat);
@@ -53,10 +56,14 @@ function createSeat(parent,onSelect,index) {
 }
 export function mountPortraitTable(root,onSelect) {
   const surface = element('div','pt-surface',root);
+  const deck = element('span','pt-deck',surface);
+  deck.dataset.motionDeck='';
+  deck.setAttribute('aria-hidden','true');
   const centre = element('div','pt-centre',surface);
   const pot = element('div','pt-pot',centre);
   element('i','pt-chips',pot).setAttribute('aria-hidden','true');
   write(element('small','',pot),'底池');
+  pot.title='總底池（包含本輪已下注籌碼）';
   const amount = element('strong','',pot);
   const details = element('details','pt-pots',centre);
   write(element('summary','',details),'底池明細');

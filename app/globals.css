@@ -485,3 +485,12 @@ main.aof-shell>.aof-table{height:560px}.aof-shell .aof-table .aof-flip{animation
 .result-panel .jackpot-result { color: #ffe2a1; font-size: 12px; font-weight: 700; line-height: 1.4; }
 
 .career-reset{min-height:44px;padding:10px 14px;border:1px solid #b87d72;border-radius:10px;background:#35221f;color:#ffd9cf;cursor:pointer;font:inherit}.career-stake-grid button:disabled,.mtt-choice button:disabled{opacity:.5;cursor:not-allowed}.career-milestones h2:not(:first-child){margin-top:18px}
+
+/* All table flights resolve the live DOM anchors; they never receive input. */
+.table-motion-layer{position:absolute;inset:0;pointer-events:none;z-index:12;overflow:visible;contain:layout style}
+.table-motion-card,.table-motion-chip{position:absolute;top:0;left:0;pointer-events:none;will-change:transform,opacity}
+.table-motion-card{width:20px;height:29px;border:1px solid #e7cf9c;border-radius:3px;background:repeating-linear-gradient(45deg,#254336,#254336 3px,#b99a51 3px,#b99a51 4px);box-shadow:0 2px 5px #0008}
+.table-motion-chip{width:17px;height:17px;border:3px dashed #ffe8ac;border-radius:50%;background:#ba6548;box-shadow:0 2px 0 #533629,0 3px 5px #0008}
+.table-motion-chip b{position:absolute;bottom:100%;left:50%;transform:translateX(-50%);white-space:nowrap;background:#10271e;color:#fff0b6;font:700 11px system-ui;padding:2px 5px;border-radius:4px}
+@media(prefers-reduced-motion:reduce){.table-motion-layer{display:none}}
+.table-motion-deck{position:absolute;top:9%;left:50%;transform:translateX(-50%);width:18px;height:26px;border:1px solid #e3cc90;border-radius:3px;background:repeating-linear-gradient(45deg,#294337,#294337 3px,#a88747 3px,#a88747 4px);box-shadow:2px 2px #5a4e34;pointer-events:none}
