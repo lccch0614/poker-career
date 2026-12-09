@@ -544,3 +544,87 @@ main.aof-shell>.aof-table{height:560px}.aof-shell .aof-table .aof-flip{animation
 .standard-cinema-player.winner,.standard-pot-result{animation-duration:var(--cinema-winner-time,500ms)}
 .standard-cinema-award i{animation-duration:var(--cinema-award-time,450ms)}
 .standard-cinema-overlay{align-content:safe center}
+
+/* Sprint 03: persistent audio preferences outside the gameplay engine. */
+.audio-settings{color:#e4eae5;background:#14231d;border:1px solid #526252;border-radius:8px;margin:8px 0;padding:0 12px}
+.audio-settings summary{cursor:pointer;min-height:44px;display:flex;align-items:center;justify-content:space-between;gap:10px;font-weight:700}
+.audio-settings summary::before{content:"＋";color:#d8bd72}
+.audio-settings[open]>summary::before,.audio-advanced[open]>summary::before{content:"−"}
+.audio-settings summary small{margin-left:auto;color:#d8bd72}
+.audio-settings-content{display:grid;gap:6px;padding:0 0 12px}
+.audio-switch,.audio-volume{display:flex;align-items:center;gap:10px;min-height:44px;justify-content:space-between}
+.audio-switch input{width:24px;height:24px;accent-color:#d8bd72}
+.audio-volume input{min-width:80px;flex:1;accent-color:#d8bd72;height:44px}
+.audio-volume span{min-width:76px}
+.audio-volume output{font-variant-numeric:tabular-nums;min-width:42px;text-align:right}
+.audio-settings button{min-height:44px}
+.audio-settings :focus-visible{outline:2px solid #f2ca50;outline-offset:3px}
+.pt-choices button,.aof-actions button,.raise-presets button,.action{transition:scale 100ms ease,filter 100ms ease}
+.pt-choices button:active:not(:disabled),.aof-actions button:active:not(:disabled),.raise-presets button:active:not(:disabled),.action:active:not(:disabled){scale:.97;filter:brightness(1.08)}
+@media(prefers-reduced-motion:reduce){.pt-choices button,.aof-actions button,.raise-presets button,.action{transition:none}.pt-choices button:active,.aof-actions button:active,.raise-presets button:active,.action:active{scale:1}}
+
+/* Sprint 04: Career and tournament presentation, with ledger amounts set apart from table chips. */
+.career-dashboard,.career-achievements,.career-recent-sessions{display:grid;gap:10px;margin:16px 0;min-width:0}
+.career-balance-card{display:flex;justify-content:space-between;align-items:flex-start;gap:10px;padding:17px 16px;background:#091d15;border:1px solid #b08b4b;border-radius:12px}
+.career-balance-card>div{display:grid;gap:6px;min-width:0}
+.career-balance-card span,.career-balance-card small,.career-caption{color:#b7c9be;font-size:12px;line-height:1.5}
+.career-balance-card strong{color:#f6df9b;font-variant-numeric:tabular-nums;font-size:clamp(25px,7vw,38px);line-height:1.1;overflow-wrap:anywhere}
+.career-balance-card strong small{font-size:16px;color:inherit}
+.career-save{white-space:nowrap;font-size:11px!important;color:#b7c8a5!important}
+.career-holdings,.career-counts{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:7px}
+.career-holdings>div,.career-counts>div{display:grid;gap:6px;padding:10px;background:#162d23;border:1px solid #38584a;border-radius:8px;min-width:0}
+.career-holdings span,.career-counts span{font-size:11px;color:#b6c8be;line-height:1.3;overflow-wrap:anywhere}
+.career-holdings b,.career-counts b{font-size:14px;color:#e5e9df;font-variant-numeric:tabular-nums;overflow-wrap:anywhere}
+.career-caption{margin:2px 0}
+.career-tier-card,.career-achievements,.career-session-summary{padding:14px;border:1px solid #416455;border-radius:12px;background:#10271e;min-width:0}
+.career-section-heading{display:flex;justify-content:space-between;align-items:center;gap:9px;margin-bottom:10px}
+.career-section-heading>div{min-width:0}
+.career-section-heading div>span{font-size:10px;letter-spacing:.1em;color:#d3b777;font-weight:750}
+.career-section-heading h2,.career-recent-sessions h2{font:700 17px/1.3 system-ui,sans-serif;margin:4px 0;color:#f5e9c7}
+.career-section-heading>strong{font-size:14px;color:#dcbf7c;white-space:nowrap}
+.career-tier-steps{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:5px}
+.career-tier-steps>div{display:grid;gap:6px;padding:9px 5px;border:1px solid #3e564a;background:#15231d;border-radius:7px;text-align:center}
+.career-tier-steps b{font-size:13px;font-variant-numeric:tabular-nums;color:#bdc7be}.career-tier-steps small{font-size:10px;line-height:1.3;color:#9faea5}
+.career-tier-steps .complete{border-color:#6d9275;background:#1b3929}.career-tier-steps .current{border-color:#dfb85d;background:#3e3820}.career-tier-steps .current b,.career-tier-steps .current small{color:#f3db9b}
+.career-tier-card progress,.career-achievement-grid progress{width:100%;height:6px;accent-color:#d7b566;margin:10px 0 0}
+.career-tier-card>p{font-size:12px;color:#d2d9c9;margin:7px 0 11px}
+.career-expand{border:1px solid #466451;border-radius:8px;background:#10231a;margin-top:9px;padding:0 12px;min-width:0}
+.career-expand summary{min-height:44px;display:flex;align-items:center;justify-content:space-between;gap:5px;cursor:pointer;color:#ead8aa;font-size:13px;font-weight:650}
+.career-expand summary::after{content:"＋";flex:none;color:#bfa665}.career-expand[open]>summary::after{content:"−"}
+.career-expand p{font-size:12px;color:#b8cabc;line-height:1.5;margin:5px 0 12px}
+.career-stake-line{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:5px;margin:9px 0}.career-stake-line>span{grid-column:1/-1;font-size:12px;font-weight:700}
+.career-stake-line small{font-size:11px;padding:5px;background:#223027;color:#aebbb0;border-radius:4px}.career-stake-line small[data-unlocked=true]{background:#234b33;color:#dcebdc}
+.career-achievement-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}
+.career-achievement-grid article{display:flex;align-items:start;gap:7px;background:#13251d;padding:10px 7px;border:1px solid #38594a;border-radius:7px;min-width:0}
+.career-achievement-grid article[data-completed=true]{border-color:#af9454;background:#243425}
+.career-achievement-icon{color:#a4b0a5;width:20px;height:23px;display:grid;place-items:center;font-size:16px;flex:none}
+.career-achievement-grid article[data-completed=true] .career-achievement-icon{color:#f2d485}
+.career-achievement-grid article>div{min-width:0;flex:1}.career-achievement-grid b{display:block;color:#e4eae2;font-size:12px;line-height:1.4}
+.career-achievement-grid small{display:block;color:#b3c2b8;font-size:10px;margin-top:3px;line-height:1.4;overflow-wrap:anywhere}
+.career-achievement-grid progress{height:4px;margin-top:5px}
+.career-recent-ledger ol{list-style:none;margin:0;padding:0 0 5px}
+.career-recent-ledger li{display:flex;justify-content:space-between;gap:8px;padding:10px 0;border-top:1px solid #405a49;font-size:12px}
+.career-recent-ledger li span{display:grid;gap:4px}.career-recent-ledger li small{color:#a5b9ae;font-size:10px}
+.career-recent-ledger li strong{color:#d9e9d6;flex:none;font-variant-numeric:tabular-nums}.career-recent-ledger li strong[data-negative=true]{color:#f3a9a5}
+.career-session-summary{margin:8px 0;color:#e1e8e0}
+.career-status-tag{padding:4px 7px;border-radius:4px;background:#234c36;color:#d4e7d8;font-size:11px;white-space:nowrap}
+.career-final-place{font-size:14px;margin:10px 0}.career-final-place b{font-size:24px;color:#f1d48c}.career-final-place small{display:block;font-size:12px;color:#bcc9bc;margin-top:4px}
+.career-net{display:grid;gap:5px;background:#17392a;border:1px solid #386c4d;border-radius:9px;padding:13px;margin:8px 0}
+.career-net[data-negative=true]{background:#332522;border-color:#93665a}.career-net[data-negative=true] strong{color:#ffb9b1}
+.career-net span,.career-net small{font-size:12px;color:#d4d8ce}.career-net strong{font-size:26px;font-variant-numeric:tabular-nums;color:#e8ebd9;overflow-wrap:anywhere}
+.career-financial-lines{margin:10px 0}.career-financial-lines>div{display:flex;justify-content:space-between;gap:8px;padding:8px 0;border-bottom:1px solid #344a3b;font-size:12px}
+.career-financial-lines dt{color:#c0cbbf}.career-financial-lines dd{margin:0;font-weight:700;font-variant-numeric:tabular-nums;text-align:right}
+.career-financial-lines>div:last-child{border-bottom:0;font-weight:750}.career-review{min-height:44px;margin-top:8px;width:100%;border:1px solid #a48f58;background:#273b29;color:#f2dca4;border-radius:7px;font:inherit;font-size:12px}
+.career-notices{display:grid;gap:5px;flex:none;margin:6px 0;min-width:0}
+.career-notices>div{display:flex;justify-content:space-between;align-items:center;gap:6px;background:#283523;border:1px solid #917f4f;border-radius:7px;padding:0 8px 0 10px;color:#ebe1ba;font-size:12px}
+.career-notices>div button{min-width:44px;min-height:44px;background:none;border:0;color:#ead9a8;font-size:21px;cursor:pointer}
+.career-notices[data-motion=normal]>div{animation:career-notice-in 170ms ease-out both}.career-notices[data-motion=fast]>div{animation:career-notice-in 90ms ease-out both}
+@keyframes career-notice-in{from{opacity:.2;transform:translateY(-3px)}to{opacity:1;transform:translateY(0)}}
+@media(prefers-reduced-motion:reduce){.career-notices>div{animation:none!important}}
+.career-expand :focus-visible,.career-review:focus-visible,.career-notices button:focus-visible{outline:2px solid #f5c954;outline-offset:2px}
+@media(max-width:700px){.career-balance-card{padding:14px 12px}.career-tier-card,.career-achievements,.career-session-summary{padding:12px}.career-achievement-grid{gap:6px}.career-achievement-grid article{padding:9px 5px}.mode-home-shell{overflow-x:hidden}.mode-home{border-radius:13px}.mode-home-head h1{font-size:30px}.mode-home-restore{margin:10px 0}.mode-home-choice{min-height:76px}.career-counts>div,.career-holdings>div{padding:9px 6px}}
+.career-tier-card progress,.career-achievement-grid progress{appearance:none;border:0;border-radius:4px;background:#39483d;color:#d7b566;overflow:hidden}
+.career-tier-card progress::-webkit-progress-bar,.career-achievement-grid progress::-webkit-progress-bar{background:#39483d}
+.career-tier-card progress::-webkit-progress-value,.career-achievement-grid progress::-webkit-progress-value{background:#d7b566}
+.career-tier-card progress::-moz-progress-bar,.career-achievement-grid progress::-moz-progress-bar{background:#d7b566}
+.pt-result-summary .career-result-link{min-height:44px;min-width:44px;padding:6px 10px;background:#253d2d;border:1px solid #947d4c;border-radius:6px;color:#ead5a2;font-size:12px;line-height:1.3;flex:none;cursor:pointer}

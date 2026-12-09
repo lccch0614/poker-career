@@ -4,10 +4,12 @@ export type MotionType = "DEAL_CARD" | "FOLD_CARDS" | "PLAYER_BET" | "COLLECT_BE
   "REVEAL_FLOP" | "REVEAL_TURN" | "REVEAL_RIVER" | "SHOWDOWN" | "POT_AWARD" | "REFUND_CHIPS" | "HAND_END";
 export type MotionAnchor = "deck" | "pot" | `seat:${number}` | `wager:${number}` |
   `hole:${number}:${number}` | `board:${number}`;
+export type BetKind = "blind"|"bet"|"call"|"raise"|"allin";
+export type ResultCue = "win"|"loss"|"split"|"complete"|"eliminated";
 export type MotionEvent = {
   id: string; tableId: string; handNo: number; actionId: number; type: MotionType;
   seat?: number; from: MotionAnchor; to: MotionAnchor; duration: number; delay: number;
-  amount?: number; run?: number; layer?: number; winningHole?:number[]; winningBoard?:number[];
+  amount?: number; run?: number; layer?: number; winningHole?:number[]; winningBoard?:number[]; betKind?:BetKind; resultCue?:ResultCue;
 };
 export type MotionBatch = MotionEvent[];
 export const SHOWDOWN_TIMING = {collection:320,hole:300,equity:250,flop:620,turn:500,river:620,winner:500,award:450};
@@ -21,12 +23,12 @@ export function decisionEvents(batches: MotionBatch[], heroTurn: boolean) {
 export function cinematicLeadIn(batches: MotionBatch[]) {
   return batches.map(batch=>batch.filter(event=>event.type==="PLAYER_BET" || event.type==="COLLECT_BETS")).filter(batch=>batch.length);
 }
-type PublicSeat = { folded: boolean; streetBet: number; totalBet: number };
+type PublicSeat = { folded: boolean; streetBet: number; totalBet: number; betKind?:BetKind };
 type PublicFrame = { id: number; street: string; boardCount: number; players: readonly PublicSeat[]; actor: number | null };
 export type MotionSnapshot = {
   tableId: string; handNo: number; actionId: number; button: number; street: string;
   boardCount: number; players: readonly (PublicSeat & { holeCount: number })[];
-  finished: boolean; timeline: readonly PublicFrame[];
+  finished: boolean; timeline: readonly PublicFrame[]; resultCue?:ResultCue;
   showdownAwards?: readonly { run: number; layer: number; amount: number; winners: readonly number[]; share: number; refund: boolean; highlights?:readonly {seat:number;holeIndices:number[];boardIndices:number[]}[] }[];
 };
 export function motionKey(game: Pick<MotionSnapshot,"tableId"|"handNo">) {
@@ -39,7 +41,7 @@ export function tableEvents(before: MotionSnapshot | null, after: MotionSnapshot
   const batches: MotionBatch[] = [];
   let seq = 0;
   const event = (type: MotionType, from: MotionAnchor, to: MotionAnchor, duration: number,
-    data: Partial<Pick<MotionEvent,"seat"|"amount"|"run"|"layer"|"delay"|"winningHole"|"winningBoard">> = {}): MotionEvent => ({
+    data: Partial<Pick<MotionEvent,"seat"|"amount"|"run"|"layer"|"delay"|"winningHole"|"winningBoard"|"betKind"|"resultCue">> = {}): MotionEvent => ({
       id: `${motionKey(after)}:${after.actionId}:${seq++}`, tableId: after.tableId,
       handNo: after.handNo, actionId: after.actionId, type, from, to, duration, delay: 0, ...data,
     });
@@ -52,7 +54,7 @@ export function tableEvents(before: MotionSnapshot | null, after: MotionSnapshot
     }
     if(cards.length) batches.push(cards);
     const dealtPlayers=after.finished ? after.timeline[0]?.players ?? after.players : after.players;
-    const blinds = dealtPlayers.flatMap((p,seat) => p.streetBet>0 ? [event("PLAYER_BET",`seat:${seat}`,`wager:${seat}`,300,{seat,amount:p.streetBet})] : []);
+    const blinds = dealtPlayers.flatMap((p,seat) => p.streetBet>0 ? [event("PLAYER_BET",`seat:${seat}`,`wager:${seat}`,300,{seat,amount:p.streetBet,betKind:"blind"})] : []);
     if(blinds.length) batches.push(blinds);
     if(after.finished && after.timeline[0]){
       const initial=after.timeline[0];
@@ -72,7 +74,7 @@ export function tableEvents(before: MotionSnapshot | null, after: MotionSnapshot
       const seat = frame.actor, last = previous.players[seat], next = frame.players[seat];
       if (last && next) {
         const amount = next.totalBet-last.totalBet;
-        if (amount>0) batches.push([event("PLAYER_BET",`seat:${seat}`,`wager:${seat}`,300,{seat,amount})]);
+        if (amount>0) batches.push([event("PLAYER_BET",`seat:${seat}`,`wager:${seat}`,300,{seat,amount,betKind:next.betKind??"bet"})]);
         if (!last.folded && next.folded) batches.push([0,1].map(card=>event("FOLD_CARDS",`hole:${seat}:${card}`,"deck",180,{seat})));
       }
     }
@@ -98,7 +100,7 @@ export function tableEvents(before: MotionSnapshot | null, after: MotionSnapshot
           winningHole:highlight?.holeIndices,winningBoard:highlight?.boardIndices});
       }));
     }
-    batches.push([event("HAND_END","pot","pot",0)]);
+    batches.push([event("HAND_END","pot","pot",0,{resultCue:after.resultCue??"complete"})]);
   }
   return batches;
 }
