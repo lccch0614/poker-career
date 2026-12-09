@@ -17,7 +17,7 @@ export function mountTableMotion(felt: HTMLElement) {
 
   function anchor(key: MotionAnchor): HTMLElement | null {
     if(key==="deck")return felt.querySelector("[data-motion-deck]") ?? felt.querySelector(".rail-label,.pt-centre");
-    if(key==="pot")return felt.querySelector(".pt-pot,.pot-chip,.aof-centre > b");
+    if(key==="pot")return felt.querySelector("[data-motion-pot],.pt-pot,.pot-chip,.aof-centre > b");
     const [kind,seat,card]=key.split(":");
     if(kind==="board")return felt.querySelectorAll<HTMLElement>(".pt-board .pt-card,.board .card,.aof-board .card")[Number(seat)] ?? null;
     const node=felt.querySelector<HTMLElement>(`[data-motion-seat="${seat}"]`);
@@ -59,8 +59,28 @@ export function mountTableMotion(felt: HTMLElement) {
       return value?[[key,value] as const]:[];
     }));
   }
+  function clearAward(owner?:string) {
+    if(owner && felt.dataset.motionAwardOwner!==owner)return;
+    delete felt.dataset.motionAwardOwner;
+    for(const node of felt.querySelectorAll(".motion-winner,.motion-card-winning,.motion-card-unused"))
+      node.classList.remove("motion-winner","motion-card-winning","motion-card-unused");
+  }
+  function emphasizeAward(batch:MotionBatch,owner:string){
+    clearAward();
+    felt.dataset.motionAwardOwner=owner;
+    const contested=batch.filter(event=>event.type==="POT_AWARD");
+    const boardIndices=new Set(contested.flatMap(event=>event.winningBoard??[]));
+    const apply=(node:HTMLElement|null,used:boolean)=>node?.classList.add(used?"motion-card-winning":"motion-card-unused");
+    if(boardIndices.size)for(let i=0;i<5;i++)apply(anchor(`board:${i}`),boardIndices.has(i));
+    for(const event of contested){
+      if(event.seat===undefined)continue;
+      anchor(`seat:${event.seat}`)?.classList.add("motion-winner");
+      if(event.winningHole)for(let i=0;i<2;i++)apply(anchor(`hole:${event.seat}:${i}`),event.winningHole.includes(i));
+    }
+  }
   function cancel() {
     visualGeneration++;
+    clearAward();
     for(const animation of active)animation.cancel();
     active.clear();
     for(const [node,{value}] of masked)node.style.visibility=value;
@@ -125,17 +145,35 @@ export function mountTableMotion(felt: HTMLElement) {
   async function flip(node:HTMLElement,duration:number,event?:MotionEvent) {
     if(!duration)return;
     if(event){node.dataset.motionReveal=event.type;node.dataset.motionRevealId=event.id;}
-    const animation=node.animate([{transform:"rotateY(90deg)",opacity:.25},{transform:"rotateY(0deg)",opacity:1}],{duration,delay:event?motionDuration(event.delay,mode,reduced.matches):0,easing:"ease-out",fill:"backwards"});
+    const animation=node.animate([{transform:"rotateY(90deg)",opacity:.25},{transform:"rotateY(0deg)",opacity:1}],{duration,delay:event?motionDuration(event.delay,mode,reduced.matches):0,easing:"ease-out",fill:"backwards",composite:"add"});
     active.add(animation);
     try{await animation.finished;}catch{}finally{active.delete(animation);if(event && node.dataset.motionRevealId===event.id){delete node.dataset.motionReveal;delete node.dataset.motionRevealId;}}
   }
-  const queue=new MotionQueue(async batch=>{await Promise.all(batch.map(animate));},cancel);
+  const queue=new MotionQueue(async batch=>{
+    const award=batch[0];
+    let status:HTMLElement|undefined;
+    if(award?.type==="POT_AWARD" || award?.type==="REFUND_CHIPS"){
+      status=document.createElement("div");
+      status.className="table-motion-settlement";
+      const name=award.type==="REFUND_CHIPS"?"退回":award.layer? `邊池 ${award.layer}`:"主池";
+      const amount=batch.reduce((sum,item)=>sum+(item.amount??0),0);
+      status.textContent=`第 ${(award.run??0)+1} 次 · ${name} ${Number(amount.toFixed(2))}${batch.length>1?` · ${batch.length} 人平分`:""}`;
+      const pot=readPoint("pot");
+      if(pot){status.style.left=pot.x+"px";status.style.top=Math.max(18,pot.y-32)+"px";}
+      emphasizeAward(batch,award.id);
+      layer.append(status);
+    }
+    try {await Promise.all(batch.map(animate));} finally {status?.remove();if(status)clearAward(award.id);}
+  },cancel);
   const reset=()=>{queue.reset();snapshot();};
   snapshot();
   let width=felt.offsetWidth,height=felt.offsetHeight;
   const resize=new ResizeObserver(()=>{
     if(width===felt.offsetWidth && height===felt.offsetHeight)return;
-    width=felt.offsetWidth;height=felt.offsetHeight;cancel();snapshot();
+    width=felt.offsetWidth;height=felt.offsetHeight;
+    if(!width || !height)queue.reset(undefined,"reconciled");
+    else cancel();
+    snapshot();
   });
   resize.observe(felt);
   window.addEventListener("resize",reset);
@@ -165,6 +203,9 @@ export function mountTableMotion(felt: HTMLElement) {
       } else queue.reset(key);
       snapshot();
     },
+    reconcile(key:string){queue.reset(key,"reconciled");snapshot();},
+    whenSettled:(key:string,maxMs?:number)=>queue.whenSettled(key,maxMs),
+    state:()=>queue.state,
     reset,
     destroy(){disposed=true;reset();resize.disconnect();window.removeEventListener("resize",reset);window.removeEventListener("orientationchange",reset);window.visualViewport?.removeEventListener("resize",reset);document.removeEventListener("visibilitychange",reset);reduced.removeEventListener("change",reset);layer.remove();}
   };

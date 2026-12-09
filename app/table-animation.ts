@@ -7,16 +7,27 @@ export type MotionAnchor = "deck" | "pot" | `seat:${number}` | `wager:${number}`
 export type MotionEvent = {
   id: string; tableId: string; handNo: number; actionId: number; type: MotionType;
   seat?: number; from: MotionAnchor; to: MotionAnchor; duration: number; delay: number;
-  amount?: number; run?: number; layer?: number;
+  amount?: number; run?: number; layer?: number; winningHole?:number[]; winningBoard?:number[];
 };
 export type MotionBatch = MotionEvent[];
+export const SHOWDOWN_TIMING = {collection:320,hole:300,equity:250,flop:620,turn:500,river:620,winner:500,award:450};
+export type MotionStatus = "idle" | "playing" | "completed" | "cancelled" | "reconciled";
+export type MotionCompletion = {key:string;status:MotionStatus};
+export function decisionEvents(batches: MotionBatch[], heroTurn: boolean) {
+  // A decision takes priority over older card masks. Current chip movement may
+  // still play because wager labels and stacks are already authoritative.
+  return heroTurn ? batches.map(batch=>batch.filter(event=>event.type==="PLAYER_BET")).filter(batch=>batch.length) : batches;
+}
+export function cinematicLeadIn(batches: MotionBatch[]) {
+  return batches.map(batch=>batch.filter(event=>event.type==="PLAYER_BET" || event.type==="COLLECT_BETS")).filter(batch=>batch.length);
+}
 type PublicSeat = { folded: boolean; streetBet: number; totalBet: number };
 type PublicFrame = { id: number; street: string; boardCount: number; players: readonly PublicSeat[]; actor: number | null };
 export type MotionSnapshot = {
   tableId: string; handNo: number; actionId: number; button: number; street: string;
   boardCount: number; players: readonly (PublicSeat & { holeCount: number })[];
   finished: boolean; timeline: readonly PublicFrame[];
-  showdownAwards?: readonly { run: number; layer: number; amount: number; winners: readonly number[]; share: number; refund: boolean }[];
+  showdownAwards?: readonly { run: number; layer: number; amount: number; winners: readonly number[]; share: number; refund: boolean; highlights?:readonly {seat:number;holeIndices:number[];boardIndices:number[]}[] }[];
 };
 export function motionKey(game: Pick<MotionSnapshot,"tableId"|"handNo">) {
   return JSON.stringify([game.tableId, game.handNo]);
@@ -28,7 +39,7 @@ export function tableEvents(before: MotionSnapshot | null, after: MotionSnapshot
   const batches: MotionBatch[] = [];
   let seq = 0;
   const event = (type: MotionType, from: MotionAnchor, to: MotionAnchor, duration: number,
-    data: Partial<Pick<MotionEvent,"seat"|"amount"|"run"|"layer"|"delay">> = {}): MotionEvent => ({
+    data: Partial<Pick<MotionEvent,"seat"|"amount"|"run"|"layer"|"delay"|"winningHole"|"winningBoard">> = {}): MotionEvent => ({
       id: `${motionKey(after)}:${after.actionId}:${seq++}`, tableId: after.tableId,
       handNo: after.handNo, actionId: after.actionId, type, from, to, duration, delay: 0, ...data,
     });
@@ -81,7 +92,11 @@ export function tableEvents(before: MotionSnapshot | null, after: MotionSnapshot
   if(after.finished) {
     if(after.street==="showdown") batches.push([event("SHOWDOWN","pot","pot",240)]);
     for (const award of after.showdownAwards ?? []) {
-      batches.push(award.winners.map(seat=>event(award.refund?"REFUND_CHIPS":"POT_AWARD","pot",`seat:${seat}`,450,{seat,amount:award.share,run:award.run,layer:award.layer})));
+      batches.push(award.winners.map(seat=>{
+        const highlight=award.highlights?.find(win=>win.seat===seat);
+        return event(award.refund?"REFUND_CHIPS":"POT_AWARD","pot",`seat:${seat}`,450,{seat,amount:award.share,run:award.run,layer:award.layer,
+          winningHole:highlight?.holeIndices,winningBoard:highlight?.boardIndices});
+      }));
     }
     batches.push([event("HAND_END","pot","pot",0)]);
   }
@@ -95,14 +110,36 @@ export class MotionQueue {
   private generation = 0;
   private running = false;
   private key = "";
+  private status: MotionStatus = "idle";
+  private waiters = new Set<(event:MotionCompletion)=>void>();
+  private notify(status:MotionStatus) {
+    this.status=status;
+    const completion={key:this.key,status};
+    for(const waiter of this.waiters)waiter(completion);
+    this.waiters.clear();
+  }
+  get state(): MotionCompletion {return {key:this.key,status:this.status};}
+  whenSettled(key:string, maxMs=3500):Promise<MotionCompletion> {
+    if(key!==this.key)return Promise.resolve({key,status:"reconciled"});
+    if(!this.running)return Promise.resolve(this.state);
+    return new Promise(resolve=>{
+      const finish=(result:MotionCompletion)=>{clearTimeout(timer);this.waiters.delete(finish);resolve(result);};
+      const timer=setTimeout(()=>{
+        if(key===this.key && this.running)this.reset(key,"reconciled");
+        else finish({key,status:"reconciled"});
+      },maxMs);
+      this.waiters.add(finish);
+    });
+  }
   constructor(private play: (batch: MotionBatch) => Promise<void>, private stop: () => void) {}
-  reset(key = this.key) {
+  reset(key = this.key, status:MotionStatus="cancelled") {
     this.generation++;
     this.pending = [];
     if(key!==this.key)this.seen.clear();
     this.running = false;
-    this.key = key;
     this.stop();
+    this.notify(status);
+    this.key = key;
   }
   enqueue(key: string, batches: MotionBatch[]) {
     if(key!==this.key) this.reset(key);
@@ -117,11 +154,13 @@ export class MotionQueue {
       this.pending=[];
       this.running=false;
       this.stop();
+      this.notify("reconciled");
       return [];
     }
     this.pending.push(...fresh);
-    if(!this.running) {
+    if(!this.running && this.pending.length) {
       this.running=true;
+      this.status="playing";
       const generation=this.generation;
       queueMicrotask(()=>{if(generation===this.generation)void this.drain();});
     }
@@ -137,7 +176,7 @@ export class MotionQueue {
     } catch {
       if(generation===this.generation)this.reset(this.key);
     } finally {
-      if(generation===this.generation)this.running=false;
+      if(generation===this.generation){this.running=false;this.notify("completed");}
     }
   }
 }

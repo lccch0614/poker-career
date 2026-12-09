@@ -80,8 +80,8 @@ export function PortraitHeader({ui,title,meta,heroTurn,autoFold,decision}:{autoF
     {away && heroTurn && !ui.panel && <button className="pt-scroll-return" onClick={()=>{header.current?.closest('main')?.querySelector('.pt-choices,.aof-actions')?.scrollIntoView({block:'end'})}}>輪到你 · {decision || '全押或棄牌'} · 返回牌桌</button>}
     <div className="pt-meta"><span>{meta}</span><button aria-pressed={ui.hud} onClick={()=>ui.setHud(!ui.hud)}>HUD {ui.hud?'ON':'OFF'}</button></div></header>;
 }
-type SeatView = {sample:number;metrics:string[];bet:string;recent?:string;wagerLabel?:string;slot:number;name:string;position:string;stack:string;action:string;stats:string;cards:string[];folded:boolean;acting:boolean};
-type View = {hand:string;pots:string[];pot:string;board:string[];message:string;hint:string;seats:SeatView[]};
+type SeatView = {winner?:boolean;winningCards?:number[];award?:string;sample:number;metrics:string[];bet:string;recent?:string;wagerLabel?:string;slot:number;name:string;position:string;stack:string;action:string;stats:string;cards:string[];folded:boolean;acting:boolean};
+type View = {potLabel?:string;winningBoard?:number[];hand:string;pots:string[];pot:string;board:string[];message:string;hint:string;seats:SeatView[]};
 export function PortraitFelt({view,onSeat}:{view:View;onSeat:(index:number)=>void}) {
   const root=useRef<HTMLDivElement>(null);
   const render=useRef<ReturnType<typeof mountPortraitTable>|null>(null);

@@ -37,6 +37,7 @@ function createSeat(parent,onSelect,index) {
   const stack = element('b','pt-stack',seat);
   const wager = element('span','pt-wager',seat);
   const action = element('small','pt-action',seat);
+  const award = element('small','pt-seat-award',seat);
   const hud = element('small','pt-stats',seat);
   const pocket = element('span','pt-pocket',seat);
   const cards = cardGroup(pocket,2);
@@ -44,6 +45,8 @@ function createSeat(parent,onSelect,index) {
     seat.dataset.slot = data.slot;
     seat.classList.toggle('folded',data.folded);
     seat.classList.toggle('acting',data.acting);
+    seat.classList.toggle('winner',!!data.winner);
+    write(award,data.award || '');
     seat.classList.toggle('has-cards',data.cards.length > 0);
     write(badge,data.position);write(name,data.name);
     seat.classList.toggle('recent-action', Boolean(data.recent));
@@ -52,6 +55,10 @@ function createSeat(parent,onSelect,index) {
     write(stack,data.stack);write(action,data.acting ? (index===0 ? '輪到你' : '行動中') : '');write(hud,data.stats);
     seat.title = [data.name,data.position,data.stack,data.action,data.stats].filter(Boolean).join(' · ');
     cards.forEach((update,i)=>update(data.cards[i]));
+    pocket.querySelectorAll('.pt-card').forEach((node,i)=>{
+      node.classList.toggle('card-winning',!!data.winningCards?.includes(i));
+      node.classList.toggle('card-unused',!!data.winner && !!data.winningCards && !data.winningCards.includes(i));
+    });
   };
 }
 export function mountPortraitTable(root,onSelect) {
@@ -62,7 +69,8 @@ export function mountPortraitTable(root,onSelect) {
   const centre = element('div','pt-centre',surface);
   const pot = element('div','pt-pot',centre);
   element('i','pt-chips',pot).setAttribute('aria-hidden','true');
-  write(element('small','',pot),'底池');
+  const potLabel=element('small','',pot);
+  write(potLabel,'底池');
   pot.title='總底池（包含本輪已下注籌碼）';
   const amount = element('strong','',pot);
   const details = element('details','pt-pots',centre);
@@ -77,8 +85,13 @@ export function mountPortraitTable(root,onSelect) {
       details.hidden = view.pots.length<2;
       if(details.hidden) details.open=false;
       write(lines,view.pots.join('\n'));
+      write(potLabel,view.potLabel || "底池");
       write(amount,view.pot);write(message,view.message);write(hint,view.hint);
       board.forEach((update,i)=>update(view.board[i]));
+      surface.querySelectorAll('.pt-board .pt-card').forEach((node,i)=>{
+        node.classList.toggle('card-winning',!!view.winningBoard?.includes(i));
+        node.classList.toggle('card-unused',!!view.winningBoard?.length && !view.winningBoard.includes(i));
+      });
       if(seats.length!==view.seats.length){
         surface.querySelectorAll('.pt-seat').forEach(node=>node.remove());
         seats.length=0;

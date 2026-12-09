@@ -1,11 +1,11 @@
 "use client";
 
-import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { tableEvents, motionKey, type MotionSnapshot } from "./table-animation";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { tableEvents, motionKey, decisionEvents, cinematicLeadIn, motionDuration, SHOWDOWN_TIMING, type MotionBatch, type MotionSnapshot } from "./table-animation";
 import { mountTableMotion } from "./table-motion-dom";
 import { PortraitDock, PortraitFelt, type Preset, PortraitHeader, usePortraitTable } from "./portrait-host";
 import { createPortal } from "react-dom";
-import { cardPips, peelEdge, peelRect, type PeelEdge, type PeelRect } from "./river-squeeze";
+import { drawSqueezeCard, peelEdge, peelRect, type PeelEdge, type PeelRect } from "./river-squeeze";
 import { bubbleAdjustment, equityVsShoveRange, shoveRangePercent, tournamentPreflopAction } from "./tournament-strategy";
 import { icmCallThreshold } from "./icm";
 import { bestScore, buildSidePots, compareScore, completeBoard, type Card, type Suit } from "./poker-engine";
@@ -335,7 +335,7 @@ function publicMotionSnapshot(game: Game): MotionSnapshot {
     players:game.players.map(player=>({...publicSeat(player),holeCount:player.hole.length})),
     timeline:(game.timeline ?? []).map(frame=>({id:frame.id,actor:frame.actor,street:frame.street,
       boardCount:frame.board.length,players:frame.players.map(publicSeat)})),
-    showdownAwards:game.showdownAwards,
+    showdownAwards:game.showdownAwards?.map(award=>({...award,highlights:winningPresentation(game,award,game.runoutBoards?.[award.run]??game.board).map(({seat,holeIndices,boardIndices})=>({seat,holeIndices,boardIndices}))})),
   };
 }
 
@@ -344,7 +344,7 @@ function settlementFlights(awards: ShowdownAward[] | undefined): SettlementFligh
 }
 
 // Presentation is deliberately transient: the game has already settled and remains authoritative.
-type StandardCinematic = { game: Game; startBoard: Card[]; full?: boolean };
+type StandardCinematic = { game: Game; startBoard: Card[]; full?: boolean; leadIn?:MotionBatch[] };
 // The settlement is already complete; this only decides whether to present its runouts.
 function shouldSqueezeRunout(before: Game, after: Game) {
   return !before.finished && after.finished && before.tableId === after.tableId && before.handNo === after.handNo
@@ -386,55 +386,103 @@ function ShowdownContext({ context }: { context: RevealContext }) {
   </section>;
 }
 function RiverSqueeze({ card, context, onReveal, onSkip }: { card: Card; context: RevealContext; mini?: boolean; onReveal: () => void; onSkip: () => void }) {
-  const [peels, setPeels] = useState<PeelRect[]>([]);
-  const [active, setActive] = useState<PeelRect | null>(null);
-  const pointer = useRef<{ x: number; y: number; edge: PeelEdge; width: number; height: number } | null>(null);
-  const maskId = `peel-${useId().replace(/[^a-zA-Z0-9_-]/g, "")}`;
-  const red = card.suit === "h" || card.suit === "d";
-  const symbol = SUIT_GLYPH[card.suit];
-  const rank = RANK_LABEL[card.rank] ?? String(card.rank);
-  const face = card.rank >= 11 && card.rank <= 13;
-  const rectangles = active ? [...peels, active] : peels;
-  if (typeof document === "undefined") return null;
+  const [peels,setPeels]=useState<PeelRect[]>([]);
+  const [active,setActive]=useState<PeelRect|null>(null);
+  const canvas=useRef<HTMLCanvasElement>(null);
+  const completed=useRef(false);
+  const pointer=useRef<{id:number;x:number;y:number;edge:PeelEdge;width:number;height:number}|null>(null);
+  const finish=(skip=false)=>{
+    if(completed.current)return;
+    completed.current=true;
+    pointer.current=null;
+    if(skip)onSkip();else onReveal();
+  };
+  useLayoutEffect(()=>{
+    if(canvas.current)drawSqueezeCard(canvas.current,card.rank,RANK_LABEL[card.rank]??String(card.rank),SUIT_GLYPH[card.suit],card.suit==="h"||card.suit==="d",active?[...peels,active]:peels,active);
+  },[card,peels,active]);
+  if(typeof document==="undefined")return null;
   return createPortal(<div className="peel-overlay" role="dialog" aria-modal="true" aria-label="River 自由揭牌">
     <section className="peel-dialog">
-      <header><span>RIVER SQUEEZE</span><h2>慢慢揭開河牌</h2><p>由牌邊或牌角向內拖動，可分幾次揭開</p></header>
-      <ShowdownContext context={context} />
-      <div className="peel-card" role="img" aria-label="未完全揭開的河牌" tabIndex={0} onPointerDown={event => {
-        if (pointer.current) return;
-        const bounds = event.currentTarget.getBoundingClientRect();
-        const x = (event.clientX - bounds.left) / bounds.width, y = (event.clientY - bounds.top) / bounds.height;
-        pointer.current = { x: event.clientX, y: event.clientY, edge: peelEdge(x,y), width:bounds.width, height:bounds.height };
-        event.currentTarget.setPointerCapture(event.pointerId);
-      }} onPointerMove={event => {
-        const start = pointer.current; if (!start) return;
-        setActive(peelRect(start.edge, (event.clientX-start.x)/start.width, (event.clientY-start.y)/start.height));
-      }} onPointerUp={event => {
-        const start = pointer.current; if (!start) return;
-        const rect = peelRect(start.edge, (event.clientX-start.x)/start.width, (event.clientY-start.y)/start.height);
-        if (rect) setPeels(previous => [...previous, rect]);
-        pointer.current = null; setActive(null);
-      }} onPointerCancel={() => { pointer.current = null; setActive(null); }}>
-        <svg viewBox="0 0 240 336" aria-hidden="true" focusable="false">
-          <rect width="240" height="336" rx="12" fill="#fffdf7" />
-          <g fill={red ? "#b22132" : "#152a31"} fontFamily="Georgia, serif" textAnchor="middle">
-            <g fontSize="21" fontWeight="bold"><text x="20" y="28">{rank}</text><text x="20" y="48">{symbol}</text><g transform="rotate(180 120 168)"><text x="20" y="28">{rank}</text><text x="20" y="48">{symbol}</text></g></g>
-            {face ? <g><rect x="58" y="65" width="124" height="206" rx="10" fill="#e9d8ad" stroke="#a7874d" strokeWidth="4"/><path d="M120 77 L157 118 L141 165 L160 219 L120 260 L80 219 L99 165 L83 118 Z" fill={red ? "#a63442" : "#286157"} stroke="#c29a58" strokeWidth="4"/><circle cx="120" cy="140" r="23" fill="#f8e3b5"/><path d="M99 119 L104 99 L120 109 L136 99 L141 119 Z" fill="#dfb867"/><text x="120" y="210" fontSize="34">{rank}</text><text x="120" y="248" fontSize="26">{symbol}</text></g> : cardPips(card.rank).map((pip,i) => <text key={i} x={pip.x*240} y={pip.y*336} fontSize={card.rank === 14 ? 64 : 35} dominantBaseline="central" transform={pip.inverted ? `rotate(180 ${pip.x*240} ${pip.y*336})` : undefined}>{symbol}</text>)}
-          </g>
-          <defs><pattern id={`${maskId}-pattern`} width="16" height="16" patternUnits="userSpaceOnUse" patternTransform="rotate(45)"><rect width="16" height="16" fill="#123b3c"/><rect width="5" height="16" fill="#286c60"/></pattern><mask id={maskId}><rect width="240" height="336" fill="white"/>{rectangles.map((r,i) => <rect key={i} x={r.x*240} y={r.y*336} width={r.width*240} height={r.height*336} fill="black"/>)}</mask></defs>
-          <g mask={`url(#${maskId})`}><rect x="1" y="1" width="238" height="334" rx="12" fill={`url(#${maskId}-pattern)`} stroke="#e3cf9b" strokeWidth="5"/><rect x="22" y="22" width="196" height="292" rx="9" fill="none" stroke="#d7c18c" strokeWidth="2"/><text x="120" y="185" fill="#e5d29b" textAnchor="middle" fontSize="58">♠</text></g>
-          {active && <rect className="peel-fold" x={active.x*240} y={active.y*336} width={active.width*240} height={active.height*336} fill="none" stroke="#102b25" strokeOpacity=".35" strokeWidth="5" rx="3"/>}
-        </svg>
+      <header><span>RIVER SQUEEZE</span><h2>慢慢揭開河牌</h2><p>由牌邊或牌角向內拖動，可分幾次揭開 · 點按即可開牌</p></header>
+      <ShowdownContext context={context}/>
+      <div className="peel-card" role="button" aria-label="未完全揭開的河牌，點按揭牌" tabIndex={0}
+        onKeyDown={event=>{if(event.key==="Enter"||event.key===" "){event.preventDefault();finish()}}}
+        onPointerDown={event=>{
+          if(pointer.current || completed.current)return;
+          const bounds=event.currentTarget.getBoundingClientRect();
+          pointer.current={id:event.pointerId,x:event.clientX,y:event.clientY,edge:peelEdge((event.clientX-bounds.left)/bounds.width,(event.clientY-bounds.top)/bounds.height),width:bounds.width,height:bounds.height};
+          event.currentTarget.setPointerCapture(event.pointerId);
+        }} onPointerMove={event=>{
+          const start=pointer.current;if(!start || start.id!==event.pointerId)return;
+          setActive(peelRect(start.edge,(event.clientX-start.x)/start.width,(event.clientY-start.y)/start.height));
+        }} onPointerUp={event=>{
+          const start=pointer.current;if(!start || start.id!==event.pointerId)return;
+          pointer.current=null;setActive(null);
+          if(Math.hypot(event.clientX-start.x,event.clientY-start.y)<7){finish();return;}
+          const rect=peelRect(start.edge,(event.clientX-start.x)/start.width,(event.clientY-start.y)/start.height);
+          if(rect)setPeels(previous=>[...previous,rect]);
+        }} onPointerCancel={event=>{if(pointer.current?.id===event.pointerId){pointer.current=null;setActive(null);}}}>
+        <canvas ref={canvas} width={480} height={672} aria-hidden="true"/>
       </div>
-      <div className="peel-actions"><button type="button" onClick={onReveal}>直接開牌</button><button type="button" onClick={onSkip}>跳過動畫 · 查看結果</button></div>
+      <div className="peel-actions"><button type="button" onClick={()=>finish()}>直接開牌</button><button type="button" onClick={()=>finish(true)}>跳過動畫 · 查看結果</button></div>
     </section>
-  </div>, document.body);
+  </div>,document.body);
 }
 
 function runoutStages(game: Game, startBoard: Card[]) {
   const boards = game.runoutBoards?.length ? game.runoutBoards : [game.board];
   const lengths = [startBoard.length, 3, 4, 5].filter((n, i, all) => n >= startBoard.length && all.indexOf(n) === i);
   return boards.flatMap((board, run) => lengths.map(count => ({ board, run, count })));
+}
+
+function winningPresentation(game:Game, award:ShowdownAward, board:Card[]) {
+  if(award.refund || board.length!==5)return [];
+  return award.winners.map(seat=>{
+    const player=game.players[seat];
+    const five=aofBestFive([...board,...player.hole]);
+    const keys=new Set(five.map(cardKey));
+    return {seat,amount:award.share,category:HAND_LABEL[bestScore(five)[0]],five,
+      holeIndices:player.hole.flatMap((card,i)=>keys.has(cardKey(card))?[i]:[]),
+      boardIndices:board.flatMap((card,i)=>keys.has(cardKey(card))?[i]:[])};
+  });
+}
+
+function settledTableEmphasis(game:Game) {
+  const awards=game.finished?(game.showdownAwards ?? []):[];
+  const winning=awards.filter(award=>!award.refund && award.run===0).flatMap(award=>winningPresentation(game,award,game.board));
+  const board=[...new Set(winning.flatMap(win=>win.boardIndices))];
+  return {board,seats:game.players.map((_,seat)=>{
+    const received=awards.filter(award=>award.winners.includes(seat));
+    const won=received.filter(award=>!award.refund);
+    const refunded=received.filter(award=>award.refund).reduce((sum,award)=>sum+award.share,0);
+    return {winner:won.length>0,winningCards:winning.some(win=>win.seat===seat)?[...new Set(winning.filter(win=>win.seat===seat).flatMap(win=>win.holeIndices))]:undefined,
+      award:[won.length?`+${fmt(won.reduce((sum,award)=>sum+award.share,0))}`:"",refunded?`退回 ${fmt(refunded)}`:""].filter(Boolean).join(" · ")};
+  })};
+}
+
+function CinematicLeadIn({presentation,fast,onDone}:{presentation:StandardCinematic;fast:boolean;onDone:()=>void}) {
+  const ref=useRef<HTMLElement>(null);
+  const done=useRef(onDone);done.current=onDone;
+  const game=presentation.game;
+  useLayoutEffect(()=>{
+    if(!ref.current)return;
+    const controller=mountTableMotion(ref.current);
+    const key=motionKey(game);
+    const batches=presentation.leadIn ?? [];
+    controller.enqueue(key,batches,fast?"fast":"normal");
+    let cancelled=false;
+    void controller.whenSettled(key,1600).then(()=>{if(!cancelled)done.current()});
+    return ()=>{cancelled=true;controller.destroy()};
+  },[presentation,fast]);
+  return <section ref={ref} className="standard-cinema standard-lead-in" aria-label="全押收池">
+    <header><span>ALL-IN</span><strong>全押 · 收集籌碼</strong><small data-motion-pot>底池 {fmt(game.settledBets.reduce((a,b)=>a+b,0))} {game.tournamentFinishes?"籌碼":"BB"}</small></header>
+    <div className="standard-cinema-players">{game.players.map((p,i)=>!p.folded?<div className="standard-cinema-player" key={i} data-motion-seat={i}>
+      <div><strong>{p.name}</strong><small>{tablePosition(game,i)}</small></div>
+      <div className="standard-cinema-holes">{p.hole.map((card,j)=><CardView key={j} card={i===0?card:undefined} hidden={i!==0} mini/>)}</div>
+      <span className="seat-bet">已投入 {fmt(game.settledBets[i]??0)}</span>
+    </div>:null)}</div>
+    <div className="standard-cinema-board">{[0,1,2,3,4].map(i=><CardView key={i} card={presentation.startBoard[i]}/>)}</div>
+  </section>;
 }
 
 function StandardShowdown({ presentation, fast, instant = false, squeezeEnabled, onClose }: { presentation: StandardCinematic; fast: boolean; instant?: boolean; squeezeEnabled: boolean; onClose: () => void }) {
@@ -450,14 +498,23 @@ function StandardShowdown({ presentation, fast, instant = false, squeezeEnabled,
     const update=()=>setReduceMotion(media.matches);
     media.addEventListener("change",update);return ()=>media.removeEventListener("change",update);
   },[]);
+  const [backgrounded,setBackgrounded]=useState(()=>typeof document!=="undefined" && document.hidden);
+  useEffect(()=>{
+    const sync=()=>setBackgrounded(document.hidden);
+    document.addEventListener("visibilitychange",sync);return ()=>document.removeEventListener("visibilitychange",sync);
+  },[]);
   const immediate=instant || reduceMotion;
+  const presentationMode=immediate?"off":fast||!full?"fast":"normal";
+  const [preludeDone,setPreludeDone]=useState(!presentation.leadIn?.length);
+  const leading=!preludeDone && !immediate;
+  useEffect(()=>{if(immediate)setPreludeDone(true)},[immediate]);
   const [step, setStep] = useState(0);
   const [revealed, setRevealed] = useState<number[]>([]);
   const [manualReveal, setManualReveal] = useState(squeezeEnabled);
   const result = step >= stages.length;
   const awardIndex = result ? Math.min(step - stages.length, awards.length - 1) : -1;
   const award = result ? awards[awardIndex] : undefined;
-  const stage = stages[Math.min(step, stages.length - 1)];
+  const stage = result && award ? {board:boards[award.run] ?? game.board,run:award.run,count:5} : stages[Math.min(step, stages.length - 1)];
   const stageCount = result ? 5 : stage.count;
   const covered = manualReveal && !result && startBoard.length < 5 && stageCount === 5 && !revealed.includes(step);
   const count = covered ? stageCount - 1 : stageCount;
@@ -465,34 +522,58 @@ function StandardShowdown({ presentation, fast, instant = false, squeezeEnabled,
   const holes = contenders.map(i => game.players[i].hole);
   // Only prior fully revealed boards are public blockers; never inspect future runouts.
   const dead = boards.slice(0, stage.run).flat().filter(card => !board.some(known => cardKey(known) === cardKey(card)));
-  const equities = useMemo(() => aofExposedEquity(holes, board, dead), [game, stage.run, count]);
-  const moment = useMemo(() => count >= 4 && !result && !covered ? aofMoment(holes, board, contenders.map(i => game.players[i].name)) : null, [game, stage.run, count, result, covered]);
+  const equities = useMemo(() => result||leading?[]:aofExposedEquity(holes, board, dead), [game, stage.run, count, result, leading]);
+  const heroOuts=useMemo(()=>!leading && !result && !covered && count===4 ? aofOuts(holes,board,dead)[contenders.indexOf(0)] : undefined,[game,stage.run,count,result,covered,leading]);
+  const moment = useMemo(() => !leading && count >= 4 && !result && !covered ? aofMoment(holes, board, contenders.map(i => game.players[i].name)) : null, [game, stage.run, count, result, covered, leading]);
+  const winning = award ? winningPresentation(game,award,board) : [];
+  const winningBoard = new Set(winning.flatMap(item=>item.boardIndices));
+  const remaining=awards.slice(Math.max(0,awardIndex+1)).reduce((sum,item)=>sum+item.amount,0);
   const lastAward = result && awardIndex >= awards.length - 1;
   useEffect(() => {
-    if (covered || lastAward) return;
+    if (backgrounded || leading || covered || lastAward) return;
     if (immediate) {
       const nextRiver=manualReveal && startBoard.length<5 ? stages.findIndex((item,i)=>i>step && item.count===5) : -1;
       setStep(nextRiver>=0?nextRiver:stages.length+Math.max(0,awards.length-1));
       return;
     }
-    const timer = window.setTimeout(() => setStep(value => value + 1), result ? (fast || !full ? 700 : 2000) : fast || !full ? 180 : count >= 4 ? 2200 : 1500);
+    const base=result ? SHOWDOWN_TIMING.winner+SHOWDOWN_TIMING.award : count===0?SHOWDOWN_TIMING.hole:count===3?SHOWDOWN_TIMING.flop:count===4?SHOWDOWN_TIMING.turn:SHOWDOWN_TIMING.river;
+    const timer = window.setTimeout(() => setStep(value => value + 1),motionDuration(base,presentationMode));
     return () => window.clearTimeout(timer);
-  }, [step, covered, lastAward, result, count, fast, full, immediate, manualReveal, stages.length, awards.length, startBoard.length]);
+  }, [step, backgrounded, leading, covered, lastAward, result, count, fast, full, immediate, manualReveal, stages.length, awards.length, startBoard.length]);
   const revealCard = () => setRevealed(values => values.includes(step) ? values : [...values, step]);
+  if(leading)return <div className="standard-cinema-overlay" role="dialog" aria-modal="true" aria-label="全押攤牌準備">
+    <CinematicLeadIn presentation={presentation} fast={fast||!full} onDone={()=>setPreludeDone(true)}/>
+    <button className="cinema-lead-skip" onClick={onClose}>跳過動畫 · 查看結果</button>
+  </div>;
   const awardName = award ? award.refund ? "退回未被跟注籌碼" : award.layer === 0 ? "主池" : `邊池 ${award.layer}` : "";
   return <div className="standard-cinema-overlay" role="dialog" aria-modal="true" aria-label={full ? "重要底池攤牌" : "All-in River 揭牌"}>
-    <section className={`standard-cinema ${result ? "standard-cinema-result" : ""}`}>
-      <header><span>ALL-IN SHOWDOWN{boards.length > 1 ? ` · 第 ${stage.run + 1} / ${boards.length} 次` : ""}</span><strong>{result ? "逐池結算" : covered ? "揭開 RIVER" : count === 0 ? "全押對決" : count === 3 ? "FLOP · 翻牌" : count === 4 ? "TURN · 轉牌" : "RIVER · 河牌"}</strong><small>底池 {fmt(game.settledBets.reduce((a,b) => a+b,0))} {game.tournamentFinishes ? "籌碼" : "BB"}</small></header>
+    <section style={{
+      "--cinema-time":`${motionDuration(SHOWDOWN_TIMING.equity,presentationMode)}ms`,
+      "--cinema-reveal-time":`${motionDuration(count===3?SHOWDOWN_TIMING.flop:count===4?SHOWDOWN_TIMING.turn:SHOWDOWN_TIMING.river,presentationMode)}ms`,
+      "--cinema-hole-time":`${motionDuration(SHOWDOWN_TIMING.hole,presentationMode)}ms`,
+      "--cinema-winner-time":`${motionDuration(SHOWDOWN_TIMING.winner,presentationMode)}ms`,
+      "--cinema-award-time":`${motionDuration(SHOWDOWN_TIMING.award,presentationMode)}ms`,
+    } as React.CSSProperties} className={`standard-cinema ${result ? "standard-cinema-result" : ""} ${immediate?"cinema-instant":""}`}>
+      <header><span>ALL-IN SHOWDOWN{boards.length > 1 ? ` · 第 ${stage.run + 1} / ${boards.length} 次` : ""}</span><strong>{result ? "逐池結算" : covered ? "揭開 RIVER" : count === 0 ? "全押對決" : count === 3 ? "FLOP · 翻牌" : count === 4 ? "TURN · 轉牌" : "RIVER · 河牌"}</strong><small>{result?"原底池":"底池"} {fmt(game.settledBets.reduce((a,b) => a+b,0))} {game.tournamentFinishes ? "籌碼" : "BB"}</small></header>
       {full && moment && <div className="standard-cinema-moment" key={`${count}-${moment.title}`} role="status"><b>{moment.title}</b><span>{moment.detail}</span></div>}
-      <div className="standard-cinema-players">{contenders.map((index, i) => <div className={`standard-cinema-player ${award && !award.refund && award.winners.includes(index) ? "winner" : ""}`} key={index}>
-        <div><strong>{game.players[index].name}</strong>{award && !award.refund && award.winners.includes(index) && <b>勝出 ✦</b>}</div><div className="standard-cinema-holes">{game.players[index].hole.map((card, j) => <CardView key={j} card={card} mini />)}</div>
-        <div className="standard-cinema-equity"><i><span style={{width:`${equities[i] * 100}%`}} /></i><b>{(equities[i] * 100).toFixed(1)}%</b></div>
-        {award?.winners.includes(index) && <div className="standard-cinema-award" key={`${awardIndex}-${index}`}><i>●</i><i>●</i><i>●</i><strong>{award.refund ? "退回" : "收池"} +{fmt(award.share)}</strong></div>}
-      </div>)}</div>
-      <div className="standard-cinema-board">{[0,1,2,3,4].map(i => covered && i === 4 ? <RiverSqueeze key={`river-${stage.run}`} card={stage.board[4]} context={{board, players: contenders.map(i => ({name:game.players[i].name, hole:game.players[i].hole})), dead, run:stage.run, runs:boards.length}} onReveal={revealCard} onSkip={onClose} /> : <div key={`${i}-${i<count}`} className={i<count && i>=startBoard.length ? "standard-cinema-flip" : ""}><CardView card={board[i]} /></div>)}</div>
+      <div className="standard-cinema-board">{[0,1,2,3,4].map(i => covered && i === 4 ? <RiverSqueeze key={`river-${stage.run}`} card={stage.board[4]} context={{board, players: contenders.map(i => ({name:game.players[i].name, hole:game.players[i].hole})), dead, run:stage.run, runs:boards.length}} onReveal={revealCard} onSkip={onClose} /> : <div key={`${i}-${i<count}`} className={i<count && i>=startBoard.length ? "standard-cinema-flip" : ""}><CardView card={board[i]} emphasis={winning.length?winningBoard.has(i)?"winning":"unused":undefined}/></div>)}</div>
+      <div className="standard-cinema-players">{contenders.map((index, i) => {
+        const win=winning.find(item=>item.seat===index);
+        const leader=equities[i]===Math.max(...equities);
+        return <div className={`standard-cinema-player ${win?"winner":""} ${!result && leader?"equity-leader":""}`} key={index}>
+          <div><strong>{game.players[index].name}</strong><small>{tablePosition(game,index)}</small>{win && <b>{award!.winners.length>1?"平分":"勝出"} ✦</b>}</div>
+          <div className={`standard-cinema-holes ${step===0 && !result?"cinema-hole-reveal":""}`}>{game.players[index].hole.map((card,j)=><CardView key={j} card={card} mini emphasis={win?win.holeIndices.includes(j)?"winning":"unused":undefined}/>)}</div>
+          {!result && <div className="standard-cinema-equity" aria-label="整體攤牌權益"><i><span style={{width:`${equities[i]*100}%`}}/></i><b>{(equities[i]*100).toFixed(1)}%</b></div>}
+          {win && <p className="cinema-winning-category">{win.category}{win.holeIndices.length===0?" · 公共牌":""}</p>}
+          {award?.winners.includes(index) && <div className="standard-cinema-award" key={`${awardIndex}-${index}`}><i>●</i><i>●</i><i>●</i><strong>{award.refund?"退回":"收池"} +{fmt(award.share)}</strong></div>}
+          {win && <div className="cinema-best-five" aria-label={game.players[index].name+" 最佳五張牌"}>{win.five.map(card=><CardView key={cardKey(card)} card={card} mini emphasis="winning"/>)}</div>}
+        </div>;
+      })}</div>
+
+      {heroOuts?.behind && <p className="cinema-outs">你 · 反超 {heroOuts.win.length} 張 ／ 追平 {heroOuts.tie.length} 張</p>}
       {covered && <p className="standard-squeeze-hint" role="status">拖動或點按牌背揭開河牌</p>}
-      {award && <div className="standard-pot-result" key={`pot-${awardIndex}`} role="status"><b>{awardName} · {fmt(award.amount)}</b><span>{award.winners.map(index => game.players[index].name).join("、")} {award.refund ? "獲退回" : award.winners.length > 1 ? "平分" : "收池"} · 每人 {fmt(award.share)}</span></div>}
-      <p>{result ? "依照實際主池、邊池及退回金額逐項顯示。" : "顯示所有已亮底牌嘅估算攤牌權益；平分計入。邊池資格不同，實際派彩以逐池結算為準。"}</p>
+      {award && <div className="standard-pot-result" key={`pot-${awardIndex}`} role="status"><b>{boards.length>1?`第 ${award.run+1} 次 · `:""}{awardName} · {fmt(award.amount)}</b><span>派彩後待分配 {fmt(remaining)} · </span><span>{award.winners.map(index => game.players[index].name).join("、")} {award.refund ? "獲退回" : award.winners.length > 1 ? "平分" : "收池"} · 每人 {fmt(award.share)}</span></div>}
+      <p>{result ? "依照實際主池、邊池及退回金額逐項顯示。" : "整體攤牌權益按已亮底牌及公開牌計算，包含平分；邊池資格不同，實際派彩可能有別。"}</p>
       <div className="standard-cinema-actions">{!result && <button type="button" className="standard-reveal-mode" onClick={() => setManualReveal(value => !value)}>{manualReveal ? "切換自動揭牌" : "切換觸控揭牌"}</button>}<button type="button" onClick={onClose}>{result ? "查看結果" : "跳過動畫"}</button></div>
     </section>
   </div>;
@@ -1763,9 +1844,13 @@ function AofTable({ state, onChange, onExit, onCashOut, saveStatus, squeezeEnabl
     previousAof.current=game;
     if(!previous || previous===game)return;
     if(revealing || mobile.panel){aofController.current?.reset();return;}
-    aofController.current?.enqueue(motionKey(game),tableEvents(publicMotionSnapshot(previous),publicMotionSnapshot(game),motionKey(previous)!==motionKey(game)),reduced?"off":fast?"fast":"normal");
+    const key=motionKey(game),heroTurn=game.turn===0 && !game.finished;
+    if(heroTurn)aofController.current?.reconcile(key);
+    const batches=tableEvents(publicMotionSnapshot(previous),publicMotionSnapshot(game),motionKey(previous)!==key);
+    aofController.current?.enqueue(key,decisionEvents(batches,heroTurn),reduced?"off":fast?"fast":"normal");
   },[game, revealing, mobile.panel, fast, reduced]);
   const nativeAof = mobile.portrait;
+  const aofEmphasis=paid && !foldReveal?settledTableEmphasis(game):null;
   const aofRecent = nativeAof ? portraitStreetActions(game).latest : undefined;
   return <main ref={aofShell} className={`aof-shell aof-theme-${theme} ${reduced ? "aof-reduced" : ""} ${mobile.portrait ? "pt-aof" : ""}`} data-panel={mobile.panel} data-live={nativeAof}>
     {mobile.portrait && <PortraitHeader heroTurn={!game.finished && game.turn===0} ui={mobile} title={standard ? "標準 AOF" : boss ? boss.name : "三命 AOF"} meta={`#${game.handNo} · 0.5 / 1 BB · Ante 0.25`} />}
@@ -1782,8 +1867,9 @@ function AofTable({ state, onChange, onExit, onCashOut, saveStatus, squeezeEnabl
       <button className="aof-restart" onClick={restartRun} disabled={!game.finished || revealing}>重新開始 ↻</button>
     </div></details>
     {nativeAof ? <><PortraitFelt onSeat={i=>mobile.setPanel("aof-seat-"+i)} view={{
-      hand:game.tableId+"-"+game.handNo,pots:paid?game.potSummary:[],board:displayBoard.map(portraitCard), pot:`${fmt(paid ? game.settledBets.reduce((a,b)=>a+b,0) : view.pot)} BB`, message:foldReveal?"娛樂揭牌 · 假設牌面":revealing?stageLabel:game.log[0] || game.message,
+      hand:game.tableId+"-"+game.handNo,pots:paid?game.potSummary:[],board:displayBoard.map(portraitCard),winningBoard:aofEmphasis?.board,potLabel:paid?"原底池":"底池", pot:`${fmt(paid ? game.settledBets.reduce((a,b)=>a+b,0) : view.pot)} BB`, message:foldReveal?"娛樂揭牌 · 假設牌面":revealing?stageLabel:game.log[0] || game.message,
       hint:revealing ? [moment?.title || duel?.title,outs[contenders.indexOf(0)]?.behind ? `${outs[contenders.indexOf(0)].win.length} 反超 outs` : ""].filter(Boolean).join(" · ") : standard?"":`餘下 ${lives[0]} 條命`, seats:view.players.map((p,i)=>({
+        ...aofEmphasis?.seats[i],
         bet:p.streetBet && !game.finished ? fmt(p.streetBet)+" BB" : "",
         recent:aofRecent?.actor===i ? p.lastAction+(p.streetBet && /^(下注|加注|跟注|ALL-IN)/.test(p.lastAction) ? " BB" : "") : "",
         slot:SEAT_SLOTS[4][i],name:i===boss?.seat ? boss.name : p.name,
@@ -1850,11 +1936,11 @@ function AofTable({ state, onChange, onExit, onCashOut, saveStatus, squeezeEnabl
   </main>;
 }
 
-function CardView({ card, hidden = false, mini = false }: { card?: Card; hidden?: boolean; mini?: boolean }) {
+function CardView({ card, hidden = false, mini = false, emphasis }: { card?: Card; hidden?: boolean; mini?: boolean; emphasis?:"winning"|"unused" }) {
   if (hidden) return <div className={`card card-back ${mini ? "mini-card" : ""}`} role="img" aria-label="隱藏的牌"><span aria-hidden="true">8</span></div>;
   if (!card) return <div className={`card card-empty ${mini ? "mini-card" : ""}`} aria-hidden="true" />;
   const red = card.suit === "h" || card.suit === "d";
-  return <div className={`card ${red ? "red" : "black"} ${mini ? "mini-card" : ""}`} aria-label={`${RANK_LABEL[card.rank] ?? card.rank}${SUIT_GLYPH[card.suit]}`}><b>{RANK_LABEL[card.rank] ?? card.rank}</b><span>{SUIT_GLYPH[card.suit]}</span></div>;
+  return <div className={`card ${red ? "red" : "black"} ${mini ? "mini-card" : ""} ${emphasis?`card-${emphasis}`:""}`} aria-label={`${RANK_LABEL[card.rank] ?? card.rank}${SUIT_GLYPH[card.suit]}`}><b>{RANK_LABEL[card.rank] ?? card.rank}</b><span>{SUIT_GLYPH[card.suit]}</span></div>;
 }
 
 function EvComparison({ evs, compact = false }: { evs?: ActionEv[]; compact?: boolean }) {
@@ -2273,6 +2359,7 @@ export default function Home() {
   const queuedFoldKey = `${game.tableId}-${game.handNo}`;
   const queuedFold = queuedFoldHand === queuedFoldKey && !game.finished;
   const previousTable = useRef<Game | null>(null);
+  const pendingLeadIn = useRef<{key:string;batches:MotionBatch[]}|null>(null);
   const [standardCinematic, setStandardCinematic] = useState<StandardCinematic | null>(null);
   const feltRef = useRef<HTMLDivElement>(null);
   const motionController = useRef<ReturnType<typeof mountTableMotion> | null>(null);
@@ -2300,6 +2387,7 @@ export default function Home() {
   const recordedHand = useRef("");
   const timedOutTurn = useRef("");
   const nextHandRequested = useRef("");
+  const heroActionRequested=useRef<Game|null>(null);
   const damagedPrimary = useRef(false);
   careerRef.current = career;
   aofRef.current = aof;
@@ -2489,11 +2577,24 @@ export default function Home() {
     const fullCinema = motionMode !== "off" && !window.matchMedia("(prefers-reduced-motion: reduce)").matches && shouldPlayStandardCinematic(previous, game);
     const squeezeRunout = riverSqueeze && shouldSqueezeRunout(previous, game);
     const heroShowdown = shouldShowHeroAllIn(previous, game);
-    if (fullCinema || squeezeRunout || heroShowdown) {
-      controller?.reset();
-      setStandardCinematic({ game, startBoard: previous.board, full: fullCinema });
-    } else if (game.runoutPending || mobile.panel) controller?.reset();
-    else controller?.enqueue(motionKey(game), tableEvents(publicMotionSnapshot(previous), publicMotionSnapshot(game), deal), motionMode);
+    const key=motionKey(game);
+    const batches=tableEvents(publicMotionSnapshot(previous),publicMotionSnapshot(game),deal);
+    if(deal)pendingLeadIn.current=null;
+    const chosenMultiRun=(!previous.finished && game.finished && !game.players[0].folded && (game.runoutBoards?.length??0)>1 && !deal);
+    if (fullCinema || squeezeRunout || heroShowdown || chosenMultiRun) {
+      controller?.reconcile(key);
+      const carried=pendingLeadIn.current?.key===key?pendingLeadIn.current.batches:[];
+      pendingLeadIn.current=null;
+      setStandardCinematic({game,startBoard:previous.board,full:fullCinema,leadIn:[...carried,...cinematicLeadIn(batches)]});
+    } else if(game.runoutPending){
+      pendingLeadIn.current={key,batches:cinematicLeadIn(batches)};
+      controller?.reconcile(key);
+    } else if(mobile.panel)controller?.reconcile(key);
+    else {
+      const heroTurn=game.turn===0 && !game.finished;
+      if(heroTurn)controller?.reconcile(key);
+      controller?.enqueue(key,decisionEvents(batches,heroTurn),motionMode);
+    }
   }, [restoreReady, started, aofOpen, game, mobile.panel, motionMode, riverSqueeze]);
 
   useEffect(() => {
@@ -2652,6 +2753,7 @@ export default function Home() {
     return () => { window.clearTimeout(timer); window.removeEventListener("pagehide", onPageHide); };
   }, [restoreReady, persistenceReady, game, started, hasActiveTable, gameMode, lobbyGameMode, tournamentSpeed, lobbyTournamentSpeed, career, lobbyCashBb, lobbyTournamentEntry, lobbyAofBb, lobbySize, lobbyMtt, lobbyBounty, mtt, mttSessions, mttNotes, tournamentClock, difficulty, sessions, opponentProfiles, coachReviews, profitHistory, handHistory, studyMode, handFilter, aof, aofOpen, saveConflict]);
 
+  const tableEmphasis=useMemo(()=>settledTableEmphasis(game),[game]);
   const portraitStrength=useMemo(()=>mobile.portrait && !hero.folded ? madeHandText(hero.hole,game.board) : "",[mobile.portrait,hero.folded,hero.hole,game.board]);
   const heroHand = useMemo(() => game.board.length >= 3 ? HAND_LABEL[bestScore([...hero.hole, ...game.board])[0]] : "", [hero.hole, game.board]);
   const isTournament = gameMode === "tournament";
@@ -2796,12 +2898,23 @@ export default function Home() {
 
   useEffect(() => {
     if (!autoNextHand || standardCinematic) return;
-    const timer = window.setTimeout(() => nextHand(), quickFold && gameMode === "cash" ? 400 : 2200);
-    return () => window.clearTimeout(timer);
+    let cancelled=false;
+    let timer:number|undefined;
+    const key=motionKey(game);
+    const fastFold=quickFold && gameMode==="cash";
+    if(fastFold){
+      motionController.current?.reconcile(key);
+      timer=window.setTimeout(nextHand,400);
+    } else {
+      const ready=motionController.current?.whenSettled(key,3200) ?? Promise.resolve();
+      void ready.then(()=>{if(!cancelled)timer=window.setTimeout(nextHand,350)});
+    }
+    return ()=>{cancelled=true;window.clearTimeout(timer);};
   }, [autoNextHand, game.tableId, game.handNo, standardCinematic, quickFold, gameMode]);
 
   useEffect(() => {
     if (!autoSpectate || standardCinematic) return;
+    motionController.current?.reconcile(motionKey(game));
     const timer = window.setTimeout(() => nextHand(), 900);
     return () => window.clearTimeout(timer);
   }, [autoSpectate, game.tableId, game.handNo, standardCinematic]);
@@ -2811,6 +2924,7 @@ export default function Home() {
     const requestKey = `${game.tableId}:${game.handNo}`;
     if (nextHandRequested.current === requestKey) return;
     nextHandRequested.current = requestKey;
+    motionController.current?.reconcile(motionKey(game));
     if (matchOver) {
       openLobby();
     }
@@ -2905,6 +3019,9 @@ export default function Home() {
 
   function heroAction(action: HeroAction, target = 0) {
     if (game.turn !== 0 || game.finished) return;
+    if(heroActionRequested.current===game)return;
+    heroActionRequested.current=game;
+    motionController.current?.reconcile(motionKey(game));
     const review = rateHeroDecision(game, action, target);
     setCoachReviews(previous => [review, ...previous].slice(0, 200));
     setHint(null);
@@ -3257,9 +3374,10 @@ export default function Home() {
         <div ref={feltRef} className={`felt table-${tableSize}-max`}>
           {mobile.portrait ? (!standardCinematic && <PortraitFelt onSeat={i=>{setSelectedSeat(i);mobile.setPanel("seat")}} view={{
             hand:game.tableId+"-"+game.handNo,pots:game.finished ? game.potSummary : game.players.some(p=>p.allIn) ? potsWithBigBlindAnte(game.players.map(p=>p.totalBet),game.players.map(p=>p.folded),game.bb,game.bigBlindAntePaid??0).filter(layer=>layer.contributors.length>1).map((layer,i)=>`${i?"邊池 "+i:"主池"} · ${fmt(layer.amount)} ${isTournament?"籌碼":"BB"}`) : [],
-            board:game.board.map(portraitCard),pot:`${fmt(game.finished && game.showdownAwards ? game.showdownAwards.reduce((total,a)=>total+(a.refund ? 0 : a.amount),0) : pot)} ${isTournament?"籌碼":"BB"}`,
+            board:game.board.map(portraitCard),winningBoard:tableEmphasis.board,potLabel:game.finished?"原底池":"底池",pot:`${fmt(game.finished ? game.settledBets.reduce((sum,bet)=>sum+bet,0) : pot)} ${isTournament?"籌碼":"BB"}`,
             message:game.finished ? "" : recentAction?.action || game.log[0] || game.message,hint:portraitStrength,
             seats:game.players.map((p,i)=>({
+              ...tableEmphasis.seats[i],
               bet:p.streetBet ? fmt(p.streetBet)+" "+unit : "",
               recent:recentAction?.actor===i ? recentAction.players[i].lastAction+(p.streetBet && /^(下注|加注|跟注|ALL-IN)/.test(recentAction.players[i].lastAction) ? " "+unit : "") : "",
               wagerLabel:aggression?.actor===i && p.streetBet ? p.lastAction.replace("ALL-IN","全押")+" "+unit : "",
@@ -3274,16 +3392,16 @@ export default function Home() {
           <span className="table-motion-deck" data-motion-deck aria-hidden="true"/><div className="rail-label">{isTournament ? `錦標賽 L${blindLevel} · ${fmt(game.smallBlind ?? 0.5)} / ${fmt(game.bigBlind ?? 1)}${game.bigBlindAnte ? ` · BB Ante ${fmt(game.bigBlindAnte)}` : ""} · OUT 即淘汰` : `${tableSize}-MAX · 0.5 / 1 BB · 每位 100BB 起始 · RE-BUY ×2`}</div>
           {game.players.map((player, index) => {
             const slot = SEAT_SLOTS[tableSize][index];
-            return <div key={player.id} data-motion-seat={index} className={`table-seat seat-pos-${slot} ${player.folded ? "folded" : ""} ${player.allIn ? "all-in" : ""} ${game.turn === index ? "acting" : ""}`}>
-            {index !== 0 && <div className={`mini-hole ${opponentHoleVisible(game.finished, game.street, player.folded, studyMode) ? "revealed" : ""}`}>{player.hole.map((card, cardIndex) => <CardView key={cardIndex} card={card} mini hidden={!opponentHoleVisible(game.finished, game.street, player.folded, studyMode)} />)}</div>}
+            return <div key={player.id} data-motion-seat={index} className={`table-seat seat-pos-${slot} ${tableEmphasis.seats[index].winner?"winner":""} ${player.folded ? "folded" : ""} ${player.allIn ? "all-in" : ""} ${game.turn === index ? "acting" : ""}`}>
+            {index !== 0 && <div className={`mini-hole ${opponentHoleVisible(game.finished, game.street, player.folded, studyMode) ? "revealed" : ""}`}>{player.hole.map((card, cardIndex) => <CardView key={cardIndex} card={card} mini hidden={!opponentHoleVisible(game.finished, game.street, player.folded, studyMode)} emphasis={tableEmphasis.seats[index].winningCards?tableEmphasis.seats[index].winningCards!.includes(cardIndex)?"winning":"unused":undefined}/>)}</div>}
             <div className={`avatar ${index === 0 ? "hero-avatar" : ""}`}>{index === 0 ? "你" : index}</div>
             <div className="seat-copy"><span>{index === 0 || isTournament && mtt ? player.name : <>{player.name} · {personality(index).name}<em className="seat-personality"> · {personality(index).style}</em></>}{(player.stack > 0 || !isTournament && game.rebuysUsed[index] < MAX_REBUYS) && <em className="position-tag">{displayPosition(game, index)}</em>}{!isTournament && <em aria-label={`剩餘 ${MAX_REBUYS - game.rebuysUsed[index]} 次 Re-buy`} className={`rebuy-tag ${game.rebuysUsed[index] >= MAX_REBUYS ? "depleted" : ""}`}>R{MAX_REBUYS - game.rebuysUsed[index]}</em>}</span><b>{player.stack > 0 ? `${fmt(player.stack)}${isTournament ? " 籌碼" : " BB"}` : !game.finished && player.allIn ? "ALL-IN" : !isTournament && game.rebuysUsed[index] < MAX_REBUYS ? "待補 100BB" : "OUT"}</b>{isTournament && player.stack > 0 && <em className={`tournament-depth ${player.stack / (game.bigBlind ?? 1) < 10 ? "short" : ""}`}>{fmt(player.stack / (game.bigBlind ?? 1))} BB</em>}<small>{player.lastAction}</small></div>
             {game.button === index && <span className="dealer">D</span>}
-            {player.streetBet > 0 && <span className="seat-bet">{fmt(player.streetBet)}</span>}
+            {player.streetBet > 0 && <span className="seat-bet">{fmt(player.streetBet)}</span>}{tableEmphasis.seats[index].award && <span className="table-seat-award">{tableEmphasis.seats[index].award}</span>}
           </div>})}</>}
-          {!mobile.portrait && <div className="pot-chip" title="總底池（包含本輪已下注籌碼）"><span>底池</span><b>{fmt(game.finished ? (game.showdownAwards?.filter(award=>!award.refund).reduce((sum,award)=>sum+award.amount,0) ?? game.settledBets.reduce((sum,bet)=>sum+bet,0)) : pot)}{isTournament ? "" : " BB"}</b></div>}
-          {!mobile.portrait && <><div className="board">{[0,1,2,3,4].map(index => <div key={index}><CardView card={game.board[index]} /></div>)}</div>
-          <div className={`hero-hole ${hero.folded ? "standard-hole-folded" : ""}`}>{hero.hole.map((card, index) => <CardView key={index} card={card} />)}</div></>}
+          {!mobile.portrait && <div className="pot-chip" title="總底池（包含本輪已下注籌碼）"><span>{game.finished?"原底池":"底池"}</span><b>{fmt(game.finished ? game.settledBets.reduce((sum,bet)=>sum+bet,0) : pot)}{isTournament ? "" : " BB"}</b></div>}
+          {!mobile.portrait && <><div className="board">{[0,1,2,3,4].map(index => <div key={index}><CardView card={game.board[index]} emphasis={tableEmphasis.board.length?tableEmphasis.board.includes(index)?"winning":"unused":undefined}/></div>)}</div>
+          <div className={`hero-hole ${hero.folded ? "standard-hole-folded" : ""}`}>{hero.hole.map((card, index) => <CardView key={index} card={card} emphasis={tableEmphasis.seats[0].winningCards?tableEmphasis.seats[0].winningCards!.includes(index)?"winning":"unused":undefined}/> )}</div></>}
         </div>
 
         <div className="status-line"><div><span className={game.turn === 0 ? "turn-dot active" : "turn-dot"} />{thinking ? `${thinking} 正在思考…` : game.message}</div>{heroHand && !game.finished && <span className="hand-strength">目前：{heroHand}</span>}</div>
