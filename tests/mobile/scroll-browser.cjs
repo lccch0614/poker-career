@@ -74,4 +74,124 @@ if(process.env.POKER_EVIDENCE_DIR){
   fs.writeFileSync(process.env.POKER_EVIDENCE_DIR+'/player-split.png',Buffer.from(data,'base64'));
 }
 console.log('Decision labels and split-pot summary PASS');
+
+// Exercise real flights and check the end transform against current DOM anchors.
+await call("Emulation.setEmulatedMedia",{features:[{name:"prefers-reduced-motion",value:"no-preference"}]});
+for(const [width,height,mode] of [[430,932,'normal'],[390,844,'fast'],[360,740,'normal'],[1440,900,'normal'],[430,932,'off']]){
+  await call('Emulation.setDeviceMetricsOverride',{width,height,deviceScaleFactor:1,mobile:width<700});
+  await go('deal8','.result-panel');
+  if(width<700)await js("document.querySelector('main').scrollTop=0");
+  await js(`(()=>{const select=document.querySelector('.standard-motion-control select');select.value='${mode}';select.dispatchEvent(new Event('change',{bubbles:true}));})()`);
+  await wait(`document.querySelector('main.app-shell').classList.contains('standard-motion-${mode}')`);
+  await js("document.querySelector('.result-panel>button').click()");
+  await wait("!document.querySelector('.result-panel')");
+  if(mode==='off'){
+    assert.equal(await js("document.querySelectorAll('.table-motion-layer span').length"),0);
+    continue;
+  }
+  await wait("!!document.querySelector('.table-motion-card')");
+  const geometries=await js(`[...document.querySelectorAll('.table-motion-card')].map(token=>{
+    const layer=token.parentElement;
+    const [,seat,card]=token.dataset.to.split(':');
+    const parent=document.querySelector('[data-motion-seat="'+seat+'"]');
+    const node=seat==='0'?document.querySelectorAll('.pt-seat[data-motion-seat="0"] .pt-pocket .pt-card,.hero-hole .card')[+card]:parent.querySelectorAll('.pt-pocket .pt-card,.mini-hole .card')[+card];
+    const dst=node.getBoundingClientRect(), box=layer.getBoundingClientRect();
+    const end=token.getAnimations()[0].effect.getKeyframes().at(-1).transform;
+    const values=end.split("translate(")[1]?.split("px");
+    const x=(dst.left+dst.width/2-box.left)/(box.width/layer.offsetWidth),y=(dst.top+dst.height/2-box.top)/(box.height/layer.offsetHeight);
+    return {error:values?Math.hypot(+values[0]-x,+values[1].replace(", ","")-y):999,pointer:getComputedStyle(layer).pointerEvents,hidden:node.style.visibility,duration:token.getAnimations()[0].effect.getTiming().duration};
+  })`);
+  assert.equal(geometries.length,16);
+  for(const geometry of geometries){
+    assert(geometry.error<2,JSON.stringify(geometry));assert.equal(geometry.pointer,'none');
+    assert.equal(geometry.hidden,'hidden');assert.equal(geometry.duration,mode==='fast'?110:220);
+  }
+  if(process.env.POKER_EVIDENCE_DIR && width===430 && mode==='normal'){
+    const {data}=await call('Page.captureScreenshot');fs.writeFileSync(process.env.POKER_EVIDENCE_DIR+'/sprint01-deal.png',Buffer.from(data,'base64'));
+  }
+  if(width===430 && mode==='normal'){
+    const perf=await call('Runtime.evaluate',{expression:`new Promise(resolve=>{let previous=performance.now(),start=previous,gaps=[];function frame(now){gaps.push(now-previous);previous=now;if(now-start<500)requestAnimationFrame(frame);else resolve({frames:gaps.length,elapsed:now-start,maxGap:Math.max(...gaps)})}requestAnimationFrame(frame)})`,awaitPromise:true,returnByValue:true});
+    console.log('Headless Chrome rAF sample',perf.result.value);
+  }
+  if(width===360){await call('Emulation.setDeviceMetricsOverride',{width:740,height:360,deviceScaleFactor:1,mobile:true});await wait("document.querySelectorAll('.table-motion-layer span').length===0");}
+  else await wait("document.querySelectorAll('.table-motion-card').length===0");
+  assert(await js("!document.querySelector('.table-motion-card')"));
+  console.log(width,height,mode,'card destinations',geometries.length,'max error',Math.max(...geometries.map(g=>g.error)));
+}
+await call('Emulation.setDeviceMetricsOverride',{width:430,height:932,deviceScaleFactor:1,mobile:true});
+await go('motion-river','.pt-choices');
+assert.equal(await js("document.querySelectorAll('.pt-seat:not([data-motion-seat=\"0\"]) .pt-card-back').length"),4);
+await js("(()=>{const button=document.querySelector('.pt-choices .call-action');button.click();button.click();})()");
+await wait("!!document.querySelector('[data-event-type=PLAYER_BET]')");
+await wait("!!document.querySelector('[data-event-type=COLLECT_BETS]')");
+await wait("document.querySelectorAll('[data-event-type=POT_AWARD]').length===3");
+const awards=await js("[...document.querySelectorAll('[data-event-type=POT_AWARD]')].map(e=>[e.dataset.to,e.textContent])");
+assert.deepEqual(awards.sort(),[['seat:0','+10'],['seat:1','+10'],['seat:2','+10']]);
+const payoutError=await js(`Math.max(...[...document.querySelectorAll('[data-event-type=POT_AWARD]')].map(token=>{
+  const seat=document.querySelector('[data-motion-seat="'+token.dataset.to.split(':')[1]+'"]');
+  const dst=seat.getBoundingClientRect(),layer=token.parentElement,box=layer.getBoundingClientRect();
+  const values=token.getAnimations()[0].effect.getKeyframes().at(-1).transform.split('translate(')[1].split('px');
+  return Math.hypot(+values[0]-(dst.left+dst.width/2-box.left)/(box.width/layer.offsetWidth),+values[1].replace(', ','')-(dst.top+dst.height/2-box.top)/(box.height/layer.offsetHeight));
+}))`);
+assert(payoutError<2,payoutError);
+console.log('Payout max destination error',payoutError);
+if(process.env.POKER_EVIDENCE_DIR){
+  const {data}=await call('Page.captureScreenshot');fs.writeFileSync(process.env.POKER_EVIDENCE_DIR+'/sprint01-payout.png',Buffer.from(data,'base64'));
+}
+await wait("document.querySelectorAll('.table-motion-layer span').length===0");
+await go('motion-turn','.pt-choices');
+await js("window.__reveals=[];new MutationObserver(records=>{for(const r of records)if(r.attributeName==='data-motion-reveal' && r.target.dataset.motionReveal) window.__reveals.push(r.target.dataset.motionReveal)}).observe(document.querySelector('.felt'),{subtree:true,attributes:true,attributeFilter:['data-motion-reveal']});true");
+await js("document.querySelector('.pt-choices .call-action').click()");
+await wait("window.__reveals.includes('REVEAL_RIVER')");
+console.log('Live call, street collection, ordinary split awards, and river reveal PASS');
+await go('motion-refund','.pt-choices');
+await js("document.querySelector('.pt-choices .danger').click()");
+await wait("!!document.querySelector('[data-event-type=REFUND_CHIPS]')");
+assert.equal(await js("document.querySelector('[data-event-type=REFUND_CHIPS]').dataset.to"),'seat:1');
+assert.equal(await js("document.querySelector('[data-event-type=REFUND_CHIPS]').textContent"),'退回 9.5');
+await wait("document.querySelectorAll('.table-motion-layer span').length===0");
+console.log('Uncalled wager refund PASS');
+await go('motion-tournament','.pt-choices');
+assert((await js("document.querySelector('.pt-choices .call-action').textContent")).includes('籌碼'));
+await js("document.querySelector('.pt-choices .call-action').click()");
+await wait("document.querySelectorAll('[data-event-type=POT_AWARD]').length===3");
+await wait("document.querySelectorAll('.table-motion-layer span').length===0");
+console.log('Tournament ordinary animated settlement PASS');
+await go('deal8','.result-panel');
+await js("document.querySelector('.result-panel>button').click()");
+await wait("!!document.querySelector('.table-motion-card')");
+await js("(()=>{const select=document.querySelector('.standard-motion-control select');select.value='off';select.dispatchEvent(new Event('change',{bubbles:true}));})()");
+await wait("document.querySelector('main.app-shell').classList.contains('standard-motion-off') && !document.querySelector('.table-motion-card')");
+assert(await js("![...document.querySelectorAll('.pt-card')].some(e=>e.style.visibility==='hidden')"));
+console.log('Mid-flight mode switch reconciles masked cards PASS');
+await go('motion-squeeze','.runout-actions');
+await js("document.querySelectorAll('.runout-actions button')[1].click()");
+await wait("!!document.querySelector('.peel-actions button')");
+assert.equal(await js("!!document.querySelector('main.app-shell')"),false);
+await js("document.querySelector('.peel-actions button').click()");
+await wait("document.querySelector('.standard-cinema header')?.textContent.includes('第 2 / 2 次') && !!document.querySelector('.peel-actions button')");
+await js("document.querySelector('.peel-actions button').click()");
+await wait("document.querySelector('.standard-cinema-actions button:last-child')?.innerText.includes('查看結果')");
+await js("document.querySelector('.standard-cinema-actions button:last-child').click()");
+await wait("!!document.querySelector('.pt-result-summary')");
+assert.equal(await js("document.querySelectorAll('.table-motion-layer span').length"),0);
+console.log('Off + manual two-run River Squeeze, no duplicate ordinary award PASS');
+await go('aof-squeeze','.pt-native');
+await wait("!!document.querySelector('.peel-actions button')");
+await js("document.querySelector('.peel-actions button').click()");
+await wait("!!document.querySelector('.pt-settlement .aof-jam')");
+await js("document.querySelector('.pt-settlement .aof-jam').click()");
+await wait("!!document.querySelector('.table-motion-card')");
+await wait("document.querySelectorAll('.table-motion-card').length===0");
+console.log('AOF manual River and next-hand deal PASS');
+await go('motion-auto-fold','.pt-choices');
+await wait("!!document.querySelector('.pt-result-summary')");
+await wait("!document.querySelector('.pt-result-summary') && document.querySelector('.pt-header .pt-meta').textContent.includes('#3')");
+assert(await js("document.querySelectorAll('.pt-seat').length===2"));
+console.log('Auto-fold and auto-next-hand PASS');
+await call('Emulation.setEmulatedMedia',{features:[{name:'prefers-reduced-motion',value:'reduce'}]});
+await go('split','.result-panel');await js("document.querySelector('.result-panel>button').click()");
+await wait("!document.querySelector('.result-panel')");
+assert.equal(await js("document.querySelectorAll('.table-motion-layer span').length"),0);
+console.log('Reduced motion PASS');
 })().catch(e=>{console.error(e);process.exitCode=1}).finally(()=>{fixture.kill();proc.kill();clearTimeout(timer)});
