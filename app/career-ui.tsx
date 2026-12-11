@@ -1,6 +1,6 @@
 import { useEffect,useRef,useState } from "react";
 import { CASH_BIG_BLINDS, AOF_BIG_BLINDS, TOURNAMENT_ENTRIES, type CareerWallet } from "./career-bankroll";
-import { CAREER_NOTICE_KEY, TIER_THRESHOLDS, tierPresentation, careerNotices, tournamentNotices, consumeNotices, type CareerNotice, type TournamentPresentation, type SessionFinancials } from "./career-presentation";
+import { careerNoticeNamespace, isLedgerContinuation, TIER_THRESHOLDS, tierPresentation, careerNotices, tournamentNotices, consumeNotices, type CareerNotice, type TournamentPresentation, type SessionFinancials } from "./career-presentation";
 import type { PlayerSessionStats } from "./session-stats";
 import { gameAudio } from "./game-audio";
 const fmt=(v:number)=>v.toLocaleString("en-US",{maximumFractionDigits:2});
@@ -39,28 +39,32 @@ export function SessionSummary({summary,place,entrants,fieldComplete,hands,stats
  if(!summary.closed)return null;
  return <section className="career-session-summary" aria-label={modes[summary.mode]+"結算摘要"} data-mode={summary.mode}>
  <div className="career-section-heading"><div><span>{summary.mode==="tournament"?(summary.entryBounty?"固定賞金賽":"TOURNAMENT"):"SESSION SUMMARY"}</span><h2>{summary.mode==="tournament"?"錦標賽個人結算":modes[summary.mode]+" 離桌結算"}</h2></div><span className="career-status-tag">已入帳</span></div>
+ {summary.mode==="tournament"&&place==null&&<p className="career-caption">舊場次未保留名次；資金流水仍完整列出。</p>}
  {place!=null&&<p className="career-final-place">第 <b>{place}</b> / {entrants} 名 <small>{fieldComplete?"全場已結束":"個人名次已確定 · 其他名次尚未確定"}</small></p>}
  <div className="career-net" data-negative={summary.net<0}><span>本場虛擬資金淨額</span><strong>{signed(summary.net)}</strong><small>{summary.net<0?"本場淨虧損":summary.net>0?"本場淨收益":"收支相抵"}</small></div>
  <dl className="career-financial-lines"><div><dt>{summary.mode==="tournament"?"報名費":"首次買入"}</dt><dd>{signed(-summary.initial)}</dd></div>
  {summary.mode!=="tournament"&&<><div><dt>補碼／補命</dt><dd>{signed(-summary.supplemental)}</dd></div><div><dt>兌回籌碼</dt><dd>{signed(summary.returned)}</dd></div><div><dt>壞運大獎</dt><dd>{signed(summary.jackpot)}</dd></div></>}
  {summary.mode==="tournament"&&<><div><dt>實收名次獎金</dt><dd>{signed(summary.prize)}</dd></div><div><dt>實收人頭賞金</dt><dd>{signed(summary.bounty)}</dd></div></>}
  <div><dt>本場總入帳</dt><dd>{signed(summary.proceeds)}</dd></div></dl>
- {!compact&&<><div className="career-counts"><div><span>場次開始前 Bankroll</span><b>{fmt(summary.startBalance)} C</b></div><div><span>最後入帳後 Bankroll</span><b>{fmt(summary.endBalance)} C</b></div>{hands!==undefined&&<div><span>完成手數</span><b>{hands}</b></div>}</div>{summary.interleaved&&<p className="career-caption">期間另有其他模式交易；本場淨額只計本場流水。</p>}{stats&&stats.hands>0&&<p className="career-caption">VPIP {fmt(stats.vpipHands/stats.hands*100)}% · PFR {fmt(stats.pfrHands/stats.hands*100)}% · 3-Bet {stats.threeBetOpportunities?fmt(stats.threeBetHands/stats.threeBetOpportunities*100)+"%":"—"}</p>}</>}
+ {!compact&&<><div className="career-counts"><div><span>場次開始前 Bankroll</span><b>{fmt(summary.startBalance)} C</b></div><div><span>最後入帳後 Bankroll</span><b>{fmt(summary.endBalance)} C</b></div>{hands!==undefined?<div><span>完成手數</span><b>{hands}</b></div>:<div><span>完成手數</span><b>未記錄</b></div>}</div>{summary.interleaved&&<p className="career-caption">期間另有其他模式交易；本場淨額只計本場流水。</p>}{!stats&&summary.mode!=="aof"&&<p className="career-caption">詳細統計未保留。</p>}{stats&&stats.hands>0&&<p className="career-caption">VPIP {fmt(stats.vpipHands/stats.hands*100)}% · PFR {fmt(stats.pfrHands/stats.hands*100)}% · 3-Bet {stats.threeBetOpportunities?fmt(stats.threeBetHands/stats.threeBetOpportunities*100)+"%":"—"}</p>}</>}
  {onReview&&<button type="button" className="career-review" onClick={onReview}>查看本場手牌紀錄 →</button>}
  </section>;
 }
 export function useCareerNotices(wallet:CareerWallet,tournament:TournamentPresentation|null,ready:boolean,scope:string,canSound:boolean){
  const prior=useRef<{wallet:CareerWallet;tournament:TournamentPresentation|null;scope:string}|null>(null);
  const seen=useRef<Set<string>|null>(null);
+ const namespace=useRef("");
  const [notices,setNotices]=useState<CareerNotice[]>([]);
  useEffect(()=>{
   if(!ready){if(prior.current){prior.current=null;setNotices([]);}return;}
-  if(seen.current===null){try{const raw=JSON.parse(localStorage.getItem(CAREER_NOTICE_KEY)||"[]");seen.current=new Set(Array.isArray(raw)?raw.filter((x:unknown)=>typeof x==="string"):[]);}catch{seen.current=new Set();}}
+  const key=careerNoticeNamespace(wallet);
+  if(seen.current===null||namespace.current!==key){namespace.current=key;try{const raw=JSON.parse(localStorage.getItem(key)||"[]");seen.current=new Set(Array.isArray(raw)?raw.filter((x:unknown)=>typeof x==="string"):[]);}catch{seen.current=new Set();}}
   const previous=prior.current;prior.current={wallet,tournament,scope};
   if(!previous)return;
+  if(!isLedgerContinuation(previous.wallet,wallet)){setNotices([]);return;}
   const candidates=[...careerNotices(previous.wallet,wallet),...tournamentNotices(previous.tournament,tournament)];
   const result=consumeNotices(seen.current,candidates);seen.current=result.seen;
-  if(result.fresh.length){try{localStorage.setItem(CAREER_NOTICE_KEY,JSON.stringify([...seen.current]));}catch{}}
+  if(result.fresh.length){try{localStorage.setItem(key,JSON.stringify([...seen.current]));}catch{}}
   if(previous.scope!==scope)setNotices(result.fresh.slice(-3));
   else if(result.fresh.length)setNotices(old=>[...old,...result.fresh].slice(-3));
   if(result.fresh.length&&canSound)gameAudio.feedback("settings");
