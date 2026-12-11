@@ -81,3 +81,30 @@ export function consumeNotices(seen:ReadonlySet<string>,candidates:CareerNotice[
   for(const notice of candidates)if(!next.has(notice.id)){next.add(notice.id);fresh.push(notice);}
   return {seen:next,fresh};
 }
+
+// Stable across reload/export/import; a fresh career's first paid session has a new ID.
+// The previous unscoped v1 list is intentionally not imported: initial hydration is a baseline.
+export function careerNoticeNamespace(wallet:CareerWallet){
+  return wallet.transactions[0]?.id ? CAREER_NOTICE_KEY+":"+encodeURIComponent(wallet.transactions[0].id) : CAREER_NOTICE_KEY+":empty";
+}
+export function isLedgerContinuation(before:CareerWallet,after:CareerWallet){
+  return before.transactions.length<=after.transactions.length&&before.transactions.every((tx,i)=>tx.id===after.transactions[i]?.id);
+}
+export type SessionMetadata={id:string;mode:CareerMode;place?:number;entrants?:number;fieldComplete?:boolean;hands?:number};
+export function restoreSessionMetadata(value:unknown,wallet:CareerWallet):SessionMetadata[]{
+  if(!Array.isArray(value))return [];
+  const result:SessionMetadata[]=[];
+  for(const item of value.slice(-100)){
+    if(!item||typeof item.id!=="string"||!["cash","tournament","aof"].includes(item.mode)||!sessionFinancials(wallet,item.mode,item.id)?.closed)continue;
+    const validCount=(v:unknown)=>typeof v==="number"&&Number.isSafeInteger(v)&&v>=0;
+    const place=item.mode==="tournament"&&validCount(item.place)&&validCount(item.entrants)&&item.place>=1&&item.place<=item.entrants?{place:item.place,entrants:item.entrants,fieldComplete:item.fieldComplete===true}:{};
+    result.push({id:item.id,mode:item.mode,...place,...(validCount(item.hands)?{hands:item.hands}:{})});
+  }
+  return result;
+}
+export function rememberSessionMetadata(records:SessionMetadata[],entry:SessionMetadata):SessionMetadata[]{
+  const prior=records.find(r=>r.id===entry.id&&r.mode===entry.mode);
+  const merged={...prior,...Object.fromEntries(Object.entries(entry).filter(([,v])=>v!==undefined))} as SessionMetadata;
+  if(prior&&JSON.stringify(prior)===JSON.stringify(merged))return records;
+  return [...records.filter(r=>r.id!==entry.id||r.mode!==entry.mode),merged].slice(-100);
+}

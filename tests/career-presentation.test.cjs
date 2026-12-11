@@ -65,3 +65,24 @@ test('tournament event identities follow authoritative level, seats, final table
 });
 
 test("all-in zero stacks are not eliminations until settlement; MTT uses authoritative field count",()=>{assert.equal(tournamentRemainingForPresentation([10,10],[0,0],false),2);assert.equal(tournamentRemainingForPresentation([10,10],[0,20],true),1);assert.equal(tournamentRemainingForPresentation([10,10],[0,0],false,32),32);});
+test('notice namespace isolates resets and unrelated saves; legacy initial load is baseline',()=>{
+ const {careerNoticeNamespace,isLedgerContinuation}=require('../app/career-presentation.ts');
+ const empty=newCareerWallet(),one=openCash(empty,'first',1),two=openCash(empty,'second',1);
+ assert.notEqual(careerNoticeNamespace(one),careerNoticeNamespace(two));assert.notEqual(careerNoticeNamespace(empty),careerNoticeNamespace(one));
+ assert(isLedgerContinuation(empty,one));assert(!isLedgerContinuation(one,two));assert(!isLedgerContinuation(one,empty));
+ assert.equal(careerNoticeNamespace(structuredClone(one)),careerNoticeNamespace(one));
+});
+test('historical metadata is bounded, retained on reload, validated against closed ledger; bad transaction fields rejected',()=>{
+ const {rememberSessionMetadata,restoreSessionMetadata}=require('../app/career-presentation.ts');
+ let w=openTournament(newCareerWallet(),'t-meta',20,2);w=settleTournament(w,'t-meta',2);
+ const record={id:'t-meta',mode:'tournament',place:2,entrants:2,fieldComplete:true,hands:8};
+ const saved=rememberSessionMetadata([],record);
+ assert.deepEqual(restoreSessionMetadata(JSON.parse(JSON.stringify(saved)),w),saved);
+ assert.equal(rememberSessionMetadata(saved,record),saved);
+ assert.deepEqual(restoreSessionMetadata([{...record,id:'missing'}],w),[]);
+ assert.equal(restoreSessionMetadata([{...record,place:8}],w)[0].place,undefined);
+ assert.throws(()=>restoreCareerWallet({...w,transactions:w.transactions.map((t,i)=>i?{...t,mode:undefined}:t)}),/invalid/);
+ assert.throws(()=>restoreCareerWallet({...w,transactions:w.transactions.map((t,i)=>i?{...t,mode:"cash"}:t)}),/invalid/);
+ assert.throws(()=>restoreCareerWallet({...w,transactions:[{id:"bad",sessionId:"x",kind:"cash-out",mode:"cash",amount:-20,at:1}],balance:2980}),/invalid/);
+ assert.throws(()=>restoreCareerWallet({...w,transactions:[{id:"bad",sessionId:"x",kind:"buy-in",mode:"cash",amount:-4000,at:1},{id:"later",sessionId:"x",kind:"cash-out",mode:"cash",amount:2000,at:2}],balance:1000}),/invalid/);
+});

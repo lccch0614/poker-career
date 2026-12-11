@@ -17,7 +17,7 @@ import { emptyHandTracker, emptySessionStats, settlePlayerSession, statPercent, 
 import { TOURNAMENT_BLINDS, TOURNAMENT_SPEEDS, handsUntilBlindUp, payoutShares, potsWithBigBlindAnte, prizeForPlace, recordTournamentFinishes, tournamentBigBlindAnte, tournamentBlinds, tournamentCanContinue, tournamentLevel, tournamentPhase, tournamentStandings, type TournamentFinish, type TournamentSpeed } from "./tournament";
 import { AOF_BIG_BLINDS, CASH_BIG_BLINDS, TOURNAMENT_ENTRIES, aofContinuationStake, buyAofLife, careerStakeRisk, cashCannotRebuy, closeAof, closeCash, creditReward, newCareerWallet, openAof, openCash, openTournament, rebuyCash, restoreCareerWallet, settleTournament, type CareerWallet, type CareerStakeRisk } from "./career-bankroll";
 import { careerProgress } from "./career-progress";
-import { holdings, recentCompleted, sessionFinancials, tournamentPresentation, tournamentRemainingForPresentation, type SessionFinancials } from "./career-presentation";
+import { holdings, recentCompleted, sessionFinancials, tournamentPresentation, tournamentRemainingForPresentation, type SessionFinancials, type SessionMetadata, restoreSessionMetadata, rememberSessionMetadata } from "./career-presentation";
 import { AchievementCollection, CareerDashboard, CareerNotices, RecentLedger, SessionSummary, useCareerNotices } from "./career-ui";
 import { badBeatResult, bountyEvents } from "./reward-rules";
 import { MTT_BACKGROUND_INTERVAL_MS, MTT_ENTRIES, MTT_LEVEL_MS, MTT_PAID, completeMttBatch, completeMttRound, isMttField, mttAverage, mttClockTick, mttElapsed, mttLevel, mttPayoutShares, mttPrize, mttRemaining, mttStandings, newMttField, rebalanceMttField, restoreMttField, type MttField, type MttHighlight } from "./mtt-field";
@@ -75,7 +75,7 @@ type SavedPokerState = {
   coachReviews: CoachReview[]; profitHistory: ProfitPoint[]; handHistory: HandRecord[]; studyMode?: boolean;
   handFilter?: HandFilter;
   gameMode?: GameMode; lobbyGameMode?: GameMode; tournamentSpeed?: TournamentSpeed; lobbyTournamentSpeed?: TournamentSpeed;
-  career?: CareerWallet; lobbyCashBb?: number; lobbyTournamentEntry?: number; lobbyAofBb?: number;
+  career?: CareerWallet; sessionMetadata?: SessionMetadata[]; lobbyCashBb?: number; lobbyTournamentEntry?: number; lobbyAofBb?: number;
   mtt?: MttField; lobbyMtt?: boolean; lobbyBounty?: boolean;
   mttSessions?: PlayerSessionStats[];
   mttNotes?: Record<string, string>;
@@ -161,9 +161,11 @@ function forcedRunoutReady(game: Game): boolean {
 }
 // A short all-in requires a response but does not by itself reopen raising.
 // The existing hand timeline also lets old saves recover the same rights.
-function mayRaise(game: Game, actor: number): boolean {
+function mayRaise(game: Game, actor: number, allowUncalledAofShove = false): boolean {
   const seat = game.players[actor];
   if (!seat || !canAct(seat) || seat.streetBet + seat.stack <= game.currentBet + 1e-8) return false;
+  // A wager cannot be raised when no other live opponent has chips to respond.
+  if(!allowUncalledAofShove&&!game.players.some((player,index)=>index!==actor&&canAct(player)))return false;
   const last = [...(game.timeline ?? [])].reverse().find(frame => frame.street === game.street && frame.actor === actor);
   if (!last) return true;
   // A check before any wager does not surrender the right to raise a later bet.
@@ -674,9 +676,9 @@ function finishAction(game: Game, actor: number): Game {
   return { ...next, turn: findNext(game.players, actor, (_, index) => pending[index]) };
 }
 
-function act(game: Game, actor: number, action: "fold" | "checkcall" | "raise", raiseTo = 0, autoFold = false): Game {
+function act(game: Game, actor: number, action: "fold" | "checkcall" | "raise", raiseTo = 0, autoFold = false, allowUncalledAofShove = false): Game {
   if (game.finished || game.turn !== actor || !canAct(game.players[actor])) return game;
-  if (action === "raise" && !mayRaise(game, actor)) action = "checkcall";
+  if (action === "raise" && !mayRaise(game, actor, allowUncalledAofShove)) action = "checkcall";
   const players = game.players.map(player => ({ ...player }));
   const seat = players[actor];
   let pending = [...game.pending];
@@ -1524,7 +1526,8 @@ function aofAct(state: AofState, actor: number | null, jam: boolean): AofState {
     if (facing) { s.callOpportunities++; if (jam) s.calls++; }
     else { s.pushOpportunities++; if (jam) s.pushes++; }
     const shoveTo = before.players[actor].streetBet+before.players[actor].stack;
-    game = act(before, actor, jam ? shoveTo > before.currentBet ? "raise" : "checkcall" : "fold", shoveTo+1);
+    // AOF retains its existing full-shove presentation and authoritative uncalled-chip refund.
+    game = act(before, actor, jam ? shoveTo > before.currentBet ? "raise" : "checkcall" : "fold", shoveTo+1,false,true);
   }
   if (!game.finished) return { ...state, game, stats, foldReveal: false };
   stats.forEach((item,index) => {
@@ -2060,10 +2063,36 @@ function buildHandRecord(game: Game, decisions: CoachReview[], mode: GameMode): 
   };
 }
 
+// Validate required runtime fields before accepting a backup. Optional fields added by later versions
+// (timeline, animation data, runout details and tournament metadata) remain backward-compatible.
+function validSavedGame(value:unknown): value is Game {
+  if(!value||typeof value!=="object")return false;
+  const g=value as Game,n=g.players?.length;
+  const card=(c:Card)=>!!c&&Number.isInteger(c.rank)&&c.rank>=2&&c.rank<=14&&["s","h","d","c"].includes(c.suit);
+  const amounts=(v:unknown)=>Array.isArray(v)&&v.length===n&&v.every(x=>typeof x==="number"&&Number.isFinite(x)&&x>=0);
+  const seat=(v:unknown)=>Number.isInteger(v)&&Number(v)>=0&&Number(v)<n;
+  return Array.isArray(g.players)&&n>=2&&n<=8&&typeof g.tableId==="string"&&g.tableId.length>0&&Number.isInteger(g.handNo)&&g.handNo>0&&
+    ["preflop","flop","turn","river","showdown"].includes(g.street)&&typeof g.finished==="boolean"&&
+    (g.turn===null||seat(g.turn))&&seat(g.button)&&seat(g.sb)&&seat(g.bb)&&
+    Array.isArray(g.deck)&&g.deck.every(card)&&Array.isArray(g.board)&&g.board.length<=5&&g.board.every(card)&&
+    g.players.every((p,i)=>!!p&&p.id===i&&typeof p.name==="string"&&Array.isArray(p.hole)&&p.hole.length<=2&&p.hole.every(card)&&typeof p.lastAction==="string"&&
+      [p.stack,p.streetBet,p.totalBet].every(x=>Number.isFinite(x)&&x>=0)&&typeof p.folded==="boolean"&&typeof p.allIn==="boolean")&&
+    amounts(g.startingStacks)&&amounts(g.rebuysUsed)&&Array.isArray(g.pending)&&g.pending.length===n&&g.pending.every(p=>typeof p==="boolean")&&
+    Array.isArray(g.handTrackers)&&g.handTrackers.length===n&&g.handTrackers.every(Boolean)&&
+    Array.isArray(g.log)&&g.log.every(x=>typeof x==="string")&&Array.isArray(g.winners)&&g.winners.every(seat)&&Array.isArray(g.potSummary)&&g.potSummary.every(x=>typeof x==="string")&&
+    Array.isArray(g.settledBets)&&(g.settledBets.length===0||amounts(g.settledBets))&&
+    (g.timeline===undefined||Array.isArray(g.timeline)&&g.timeline.every(f=>f&&Array.isArray(f.board)&&f.board.every(card)&&Array.isArray(f.players)&&f.players.length===n&&f.players.every(p=>p&&typeof p.lastAction==="string")&&(f.actor===null||seat(f.actor))))&&
+    (g.runoutBoards===undefined||Array.isArray(g.runoutBoards)&&g.runoutBoards.length>=1&&g.runoutBoards.length<=3&&g.runoutBoards.every(b=>Array.isArray(b)&&b.length===5&&b.every(card)))&&
+    (g.showdownAwards===undefined||Array.isArray(g.showdownAwards)&&g.showdownAwards.every(a=>a&&Number.isInteger(a.run)&&a.run>=0&&a.run<3&&Number.isInteger(a.layer)&&a.layer>=0&&Number.isFinite(a.amount)&&a.amount>=0&&Number.isFinite(a.share)&&a.share>=0&&Array.isArray(a.winners)&&a.winners.length>0&&a.winners.every(seat)))&&
+    typeof g.message==="string"&&Number.isInteger(g.actionId)&&g.actionId>=0&&Number.isFinite(g.currentBet)&&g.currentBet>=0&&Number.isFinite(g.minRaise)&&g.minRaise>0;
+}
+
 function isSavedPokerState(value: unknown): value is SavedPokerState {
   if (!value || typeof value !== "object") return false;
   const state = value as Partial<SavedPokerState>;
   if ((state.version !== 1 && state.version !== 2) || !Number.isFinite(state.savedAt) || !state.game || !Array.isArray(state.game.players) || state.game.players.length < 2 || state.game.players.length > 8 || !Array.isArray(state.game.deck) || !Array.isArray(state.game.board) || !Array.isArray(state.sessions) || state.sessions.length < state.game.players.length || !Array.isArray(state.handHistory)) return false;
+  if(!validSavedGame(state.game))return false;
+  if(state.aof!=null&&(!validSavedGame(state.aof.game)||!Array.isArray(state.aof.profits)||!Array.isArray(state.aof.stats)||state.aof.stats.length!==state.aof.game.players.length||!state.aof.stats.every(stat=>stat&&Number.isFinite(stat.hands))))return false;
   if (!state.game.players.every(player => player && typeof player === "object" && Number.isFinite(player.stack) && player.stack >= 0 && Array.isArray(player.hole))) return false;
   if (!state.sessions.every(stats => stats && typeof stats === "object" && Number.isFinite(stats.hands))) return false;
   if (!state.handHistory.every(hand => hand && typeof hand === "object" && typeof hand.id === "string" && Array.isArray(hand.frames))) return false;
@@ -2340,6 +2369,7 @@ export default function Home() {
   const [tournamentSpeed, setTournamentSpeed] = useState<TournamentSpeed>("turbo");
   const [lobbyTournamentSpeed, setLobbyTournamentSpeed] = useState<TournamentSpeed>("turbo");
   const [career, setCareer] = useState<CareerWallet>(() => newCareerWallet());
+  const [sessionMetadata,setSessionMetadata]=useState<SessionMetadata[]>([]);
   const careerRef = useRef<CareerWallet>(career);
   const aofRef = useRef<AofState | null>(aof);
   const [lobbyCashBb, setLobbyCashBb] = useState(1);
@@ -2457,7 +2487,8 @@ export default function Home() {
   const hydrateSaved = (saved: SavedPokerState) => {
     setAof(saved.aof ?? null);
     const resume = window.localStorage.getItem("poker-auto-resume") === "yes";
-    setCareer(restoreCareerWallet(saved.career, saved.version === 1));
+    const restoredWallet=restoreCareerWallet(saved.career, saved.version === 1);
+    setCareer(restoredWallet);setSessionMetadata(restoreSessionMetadata(saved.sessionMetadata,restoredWallet));
     setLobbyCashBb(CASH_BIG_BLINDS.includes(saved.lobbyCashBb as typeof CASH_BIG_BLINDS[number]) ? saved.lobbyCashBb! : 1);
     setLobbyTournamentEntry(TOURNAMENT_ENTRIES.includes(saved.lobbyTournamentEntry as typeof TOURNAMENT_ENTRIES[number]) ? saved.lobbyTournamentEntry! : 50);
     setLobbyAofBb(AOF_BIG_BLINDS.includes(saved.lobbyAofBb as typeof AOF_BIG_BLINDS[number]) ? saved.lobbyAofBb! : 1);
@@ -2481,7 +2512,7 @@ export default function Home() {
     setMttNotes(isMttField(saved.mtt) ? restoreMttNotes(saved.mttNotes) : {});
     setTournamentClock(restoreDecisionClock(saved.tournamentClock));
     setDifficulty(saved.difficulty);
-    setSessions(saved.sessions);
+    setSessions(saved.sessions.map(stats=>({...emptySessionStats(),...stats})));
     setOpponentProfiles(restoreOpponentProfiles(saved.opponentProfiles));
     setCoachReviews(saved.coachReviews ?? []);
     setProfitHistory(saved.profitHistory ?? []);
@@ -2729,7 +2760,7 @@ export default function Home() {
       lobbyGameMode,
       tournamentSpeed,
       lobbyTournamentSpeed,
-      career,
+      career, sessionMetadata,
       lobbyCashBb,
       lobbyTournamentEntry,
       lobbyAofBb,
@@ -2799,7 +2830,7 @@ export default function Home() {
     const onPageHide = () => { window.clearTimeout(timer); void flush(true); };
     window.addEventListener("pagehide", onPageHide);
     return () => { window.clearTimeout(timer); window.removeEventListener("pagehide", onPageHide); };
-  }, [restoreReady, persistenceReady, game, started, hasActiveTable, gameMode, lobbyGameMode, tournamentSpeed, lobbyTournamentSpeed, career, lobbyCashBb, lobbyTournamentEntry, lobbyAofBb, lobbySize, lobbyMtt, lobbyBounty, mtt, mttSessions, mttNotes, tournamentClock, difficulty, sessions, opponentProfiles, coachReviews, profitHistory, handHistory, studyMode, handFilter, aof, aofOpen, saveConflict]);
+  }, [restoreReady, persistenceReady, game, started, hasActiveTable, gameMode, lobbyGameMode, tournamentSpeed, lobbyTournamentSpeed, career, sessionMetadata, lobbyCashBb, lobbyTournamentEntry, lobbyAofBb, lobbySize, lobbyMtt, lobbyBounty, mtt, mttSessions, mttNotes, tournamentClock, difficulty, sessions, opponentProfiles, coachReviews, profitHistory, handHistory, studyMode, handFilter, aof, aofOpen, saveConflict]);
 
   const tableEmphasis=useMemo(()=>settledTableEmphasis(game),[game]);
   const portraitStrength=useMemo(()=>mobile.portrait && !hero.folded ? madeHandText(hero.hole,game.board) : "",[mobile.portrait,hero.folded,hero.hole,game.board]);
@@ -2903,6 +2934,15 @@ export default function Home() {
   }, [restoreReady, persistenceReady, matchOver, hasActiveTable]);
 
   function commitCareer(next: CareerWallet) {
+    // Capture a session that is closed and replaced by another table in the same React update.
+    // Only the ledger determines whether a session closed; this metadata never posts transactions.
+    const previous=careerRef.current;
+    if(previous.cash?.id===game.tableId&&next.cash?.id!==game.tableId&&sessionFinancials(next,"cash",game.tableId)?.closed)
+      setSessionMetadata(items=>rememberSessionMetadata(items,{id:game.tableId,mode:"cash",hands:sessions[0]?.hands}));
+    const previousAof=aofRef.current;
+    const aofId=previousAof?`${previousAof.game.tableId}:${previousAof.runNo??1}`:"";
+    if(previousAof&&previous.aof?.id===aofId&&next.aof?.id!==aofId&&sessionFinancials(next,"aof",aofId)?.closed)
+      setSessionMetadata(items=>rememberSessionMetadata(items,{id:aofId,mode:"aof",hands:previousAof.runHands}));
     careerRef.current = next;
     setCareer(next);
   }
@@ -3166,10 +3206,16 @@ export default function Home() {
   const noticeState=useCareerNotices(career,tournamentSnapshot,restoreReady&&persistenceReady&&!saveConflict,notificationScope,entryView==="home"||(!aofOpen&&game.turn!==0&&!standardCinematic&&!game.runoutPending));
   const noticePanel=<CareerNotices {...noticeState} mode={motionMode}/>;
   const currentSession=useMemo(()=>sessionFinancials(career,gameMode,game.tableId),[career,gameMode,game.tableId]);
+  useEffect(()=>{
+    if(!restoreReady||!persistenceReady)return;
+    if(currentSession?.closed)setSessionMetadata(previous=>rememberSessionMetadata(previous,{id:game.tableId,mode:gameMode,
+      ...(isTournament&&finalHeroPlace!==null?{place:finalHeroPlace,entrants:mtt?MTT_ENTRIES:tableSize,fieldComplete}:{}),
+      hands:(mtt?mttSessions?.[0]:sessions[0])?.hands}));
+    if(aof){const id=`${aof.game.tableId}:${aof.runNo??1}`;if(sessionFinancials(career,"aof",id)?.closed)setSessionMetadata(previous=>rememberSessionMetadata(previous,{id,mode:"aof",hands:aof.runHands}));}
+  },[restoreReady,persistenceReady,currentSession,game.tableId,gameMode,isTournament,finalHeroPlace,fieldComplete,mtt,tableSize,mttSessions,sessions,aof,career]);
   const careerHoldings=holdings(career,{id:game.tableId,stack:hero.stack},aof?{id:`${aof.game.tableId}:${aof.runNo??1}`,stack:aof.game.players[0].stack}:undefined);
   const recentSessions=useMemo(()=>recentCompleted(career),[career]);
-  const latestSessionHand=handHistory.find(item=>item.id.startsWith(game.tableId+"-")&&/^\d+$/.test(item.id.slice(game.tableId.length+1)));
-  const recentSummary=(summary:SessionFinancials)=>{const current=summary.id===game.tableId&&summary.mode===gameMode;return <SessionSummary summary={summary} place={current?finalHeroPlace:undefined} entrants={current&&isTournament?(mtt?MTT_ENTRIES:tableSize):undefined} fieldComplete={current?fieldComplete:undefined} hands={current?(mtt?mttSessions?.[0]?.hands:sessions[0]?.hands):undefined} stats={current?(mtt?mttSessions?.[0]:sessions[0]):undefined} onReview={current&&latestSessionHand?()=>openHandReview(latestSessionHand.id):undefined}/>;};
+  const recentSummary=(summary:SessionFinancials)=>{const current=summary.id===game.tableId&&summary.mode===gameMode;const meta=sessionMetadata.find(item=>item.id===summary.id&&item.mode===summary.mode);const review=handHistory.find(item=>item.id.startsWith(summary.id+"-")&&/^\d+$/.test(item.id.slice(summary.id.length+1)));return <SessionSummary summary={summary} place={current?finalHeroPlace:meta?.place} entrants={current&&isTournament?(mtt?MTT_ENTRIES:tableSize):meta?.entrants} fieldComplete={current?fieldComplete:meta?.fieldComplete} hands={current?(mtt?mttSessions?.[0]?.hands:sessions[0]?.hands):meta?.hands} stats={current?(mtt?mttSessions?.[0]:sessions[0]):undefined} onReview={review?()=>openHandReview(review.id):undefined}/>;};
   const saveStatusLabel = saveStatus === "loading" ? "恢復中" : saveStatus === "saving" ? "儲存中" : saveStatus === "saved" ? "已儲存" : "同步失敗";
   const toggleAutoResume = () => { const next = !autoResume; setAutoResume(next); window.localStorage.setItem("poker-auto-resume", next ? "yes" : "no"); };
   const reviewModal = reviewOpen ? <HandReviewModal returnToTurn={mobile.portrait && started && !aofOpen && !game.finished && game.turn===0 ? ()=>{setReviewOpen(false);mobile.setPanel("")}:undefined} history={handHistory} selectedId={selectedHandId} replayIndex={replayIndex} studyMode={studyMode} onStudyMode={() => setStudyMode(value => !value)} onSelect={selectReviewHand} onReplay={setReplayIndex} onToggleFavourite={toggleFavourite} onClose={() => setReviewOpen(false)} /> : null;

@@ -15,6 +15,12 @@ function fixture(mode){
  game.players.forEach(player=>{player.streetBet=0});
  game.currentBet=0;game.minRaise=1;game.pending=game.players.map(()=>true);
  game=act(game,2,'raise',29.5);game.turn=0;
+ if(mode.startsWith('qa-street-')){
+   const street=mode.slice(10);game=newHand([100,100],0,1,()=>.42,undefined,'qa-'+street);
+   while(game.street!==street&&!game.finished)game=act(game,game.turn,'checkcall');
+   if(game.turn!==0&&!game.finished)game=act(game,game.turn,'checkcall');
+ }
+ if(mode==='qa-ai'){game=newHand([100,100],1,1,()=>.42,undefined,'qa-ai');}
  if(mode==='check'){game.currentBet=0;game.timeline=[];}
  if(mode==='blind'){game.players[0].streetBet=1;game.players[0].stack=70;}
  if(mode==='short'){game.players[0].stack=7;game.players[0].totalBet=93;}
@@ -115,7 +121,7 @@ function fixture(mode){
    aof.runFinished=true;aof.cashOutEarly=true;aof.revealStep=5;aof.runHands=3;
    const id=aof.game.tableId+':1';career=openAof(career,id,1);career=buyAofLife(career,id);career=closeAof(career,id,aof.game.players[0].stack);
  }
- return {version:2,career,mtt,savedAt:Date.now(),started:true,hasActiveTable:true,handFilter:{enabled:mode==='motion-auto-fold',scope:'global',hands:mode==='motion-auto-fold'?['AA']:[],positionHands:{}},game,gameMode:careerMode??(['watch','tournament','motion-tournament','motion-ready-tournament'].includes(mode)?'tournament':'cash'),lobbySize:game.players.length,difficulty:'casual',sessions:game.players.map(()=>emptySessionStats()),handHistory:[],coachReviews:[],profitHistory:[],aof,aofOpen:!!aof};
+ return {version:mode==="qa-legacy"?1:2,career:mode==="qa-legacy"?undefined:career,mtt,savedAt:Date.now(),started:true,hasActiveTable:true,handFilter:{enabled:mode==='motion-auto-fold',scope:'global',hands:mode==='motion-auto-fold'?['AA']:[],positionHands:{}},game,gameMode:careerMode??(['watch','tournament','motion-tournament','motion-ready-tournament'].includes(mode)?'tournament':'cash'),lobbySize:game.players.length,difficulty:'casual',sessions:game.players.map(()=>emptySessionStats()),handHistory:[],coachReviews:[],profitHistory:[],aof,aofOpen:!!aof};
 }
 const server=require('http').createServer((req,res)=>{
  const u=new URL(req.url,'http://localhost');let f=path.join(root,'dist',u.pathname==='/'?'index.html':u.pathname);

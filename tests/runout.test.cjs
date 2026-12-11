@@ -134,6 +134,17 @@ checked = act(checked, 2, 'checkcall');
 assert.equal(checked.turn, 0);
 assert.equal(mayRaise(checked, 0), true);
 
+// Heads-up against an already all-in opponent, a covering player can only fold/call.
+let covered=bettingFixture([100,20]);
+covered={...covered,turn:1,pending:[true,true]};
+covered=act(covered,1,"raise",20);
+assert.equal(covered.turn,0);
+assert.equal(mayRaise(covered,0),false);
+const coveredResult=act(covered,0,"raise",100);
+assert(coveredResult.finished);
+assert.equal(coveredResult.settledBets[0],20);
+assert.equal(coveredResult.showdownAwards.filter(a=>a.refund).length,0);
+
 // A short big blind remains an all-in contribution, not a smaller live blind.
 for (const tournament of [undefined, []]) {
   let blind = newHand([20, 20, .4], 0, 80, () => .39, [0,0,0], 'short-blind', 0, .5, 1, 0, tournament);
@@ -284,6 +295,9 @@ const saveFixture = { version: 2, savedAt: Date.now(), game: newHand([20,20],0,2
 assert.equal(isRecoverablePokerState(saveFixture), true);
 assert.equal(isRecoverablePokerState({ ...saveFixture, game: { ...saveFixture.game, players: [null, saveFixture.game.players[1]] } }), false);
 assert.equal(isRecoverablePokerState({ ...saveFixture, game: { ...saveFixture.game, deck: null } }), false);
+assert.equal(isRecoverablePokerState({...saveFixture,game:{...saveFixture.game,startingStacks:undefined}}),false);
+assert.equal(isRecoverablePokerState({...saveFixture,game:{...saveFixture.game,turn:99}}),false);
+assert.equal(isRecoverablePokerState({...saveFixture,aof:{game:saveFixture.game}}),false);
 assert.equal(isRecoverablePokerState({ ...saveFixture, sessions: [null, {hands:0}] }), false);
 assert.equal(isRecoverablePokerState({ ...saveFixture, handHistory: [null] }), false);
 assert.equal(isRecoverablePokerState({ ...saveFixture, career: {version:1,balance:1,transactions:[]} }), false);

@@ -47,8 +47,14 @@ export function restoreCareerWallet(value: unknown, legacy = false): CareerWalle
   const wallet = value as Partial<CareerWallet>;
   if (wallet.version !== 1 || !Array.isArray(wallet.transactions)) throw new Error("Career wallet invalid");
   const ids = new Set<string>();
+  const kindsByMode:Record<CareerMode,readonly string[]>={cash:["buy-in","rebuy","cash-out","bad-beat"],tournament:["entry","prize","bounty"],aof:["life","cash-out","bad-beat"]};
+  let running=CAREER_STARTING_BANKROLL;
   for (const entry of wallet.transactions) {
-    if (!entry || typeof entry.id !== "string" || ids.has(entry.id) || !Number.isFinite(entry.amount) || !Number.isFinite(entry.at)) throw new Error("Career transactions invalid");
+    if (!entry || typeof entry.id !== "string" || ids.has(entry.id) || typeof entry.sessionId !== "string" || !entry.sessionId || !["cash","tournament","aof"].includes(entry.mode) || !["buy-in","rebuy","cash-out","entry","prize","life","bad-beat","bounty"].includes(entry.kind) || !Number.isFinite(entry.amount) || !Number.isFinite(entry.at)) throw new Error("Career transactions invalid");
+    const debit=["buy-in","rebuy","entry","life"].includes(entry.kind);
+    if(!kindsByMode[entry.mode].includes(entry.kind)||(debit?entry.amount>=0:entry.amount<0))throw new Error("Career transactions invalid");
+    running=Math.round((running+entry.amount)*100)/100;
+    if(!Number.isFinite(running)||running<0)throw new Error("Career transaction balance invalid");
     ids.add(entry.id);
   }
   // Transactions are posted with cent rounding after each entry; replay the same
