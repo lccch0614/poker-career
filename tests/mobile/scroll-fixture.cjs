@@ -21,6 +21,11 @@ function fixture(mode){
    if(game.turn!==0&&!game.finished)game=act(game,game.turn,'checkcall');
  }
  if(mode==='qa-ai'){game=newHand([100,100],1,1,()=>.42,undefined,'qa-ai');}
+ if(mode==='qa-hard-live'||mode==='qa-pro-live'){
+   game=newHand([100,100],0,601,()=>.42,undefined,mode);
+   while(game.street!=='river')game=act(game,game.turn,'checkcall');
+ }
+
  if(mode==='check'){game.currentBet=0;game.timeline=[];}
  if(mode==='blind'){game.players[0].streetBet=1;game.players[0].stack=70;}
  if(mode==='short'){game.players[0].stack=7;game.players[0].totalBet=93;}
@@ -121,7 +126,7 @@ function fixture(mode){
    aof.runFinished=true;aof.cashOutEarly=true;aof.revealStep=5;aof.runHands=3;
    const id=aof.game.tableId+':1';career=openAof(career,id,1);career=buyAofLife(career,id);career=closeAof(career,id,aof.game.players[0].stack);
  }
- return {version:mode==="qa-legacy"?1:2,career:mode==="qa-legacy"?undefined:career,mtt,savedAt:Date.now(),started:true,hasActiveTable:true,handFilter:{enabled:mode==='motion-auto-fold',scope:'global',hands:mode==='motion-auto-fold'?['AA']:[],positionHands:{}},game,gameMode:careerMode??(['watch','tournament','motion-tournament','motion-ready-tournament'].includes(mode)?'tournament':'cash'),lobbySize:game.players.length,difficulty:'casual',sessions:game.players.map(()=>emptySessionStats()),handHistory:[],coachReviews:[],profitHistory:[],aof,aofOpen:!!aof};
+ return {version:mode==="qa-legacy"?1:2,career:mode==="qa-legacy"?undefined:career,mtt,savedAt:Date.now(),started:true,hasActiveTable:true,handFilter:{enabled:mode==='motion-auto-fold',scope:'global',hands:mode==='motion-auto-fold'?['AA']:[],positionHands:{}},game,gameMode:careerMode??(['watch','tournament','motion-tournament','motion-ready-tournament'].includes(mode)?'tournament':'cash'),lobbySize:game.players.length,difficulty:mode==='qa-hard-live'?'hard':mode==='qa-pro-live'?'pro':'casual',sessions:game.players.map(()=>emptySessionStats()),handHistory:[],coachReviews:[],profitHistory:[],aof,aofOpen:!!aof};
 }
 const server=require('http').createServer((req,res)=>{
  const u=new URL(req.url,'http://localhost');let f=path.join(root,'dist',u.pathname==='/'?'index.html':u.pathname);
