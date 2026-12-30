@@ -69,6 +69,47 @@ await wait("document.querySelector('.career-notices')?.innerText.includes('踏�
 console.log('New career reset produces legitimate new achievement PASS');
 
 
+for (const difficulty of ['hard', 'pro']) {
+ await go('qa-'+difficulty+'-live','.pt-native');
+ await wait(saved+'.game.aiDecisions.some(d=>d.range.includes("按公開牌局加權範圍"))');
+ await wait("!!document.querySelector('.pt-choices .call-action:not([disabled])')");
+ await js("document.querySelector('.pt-choices .call-action:not([disabled])').click()");
+ await wait("!!document.querySelector('.pt-result-summary')");
+ await wait(saved+'.game.finished===true');
+ const result = await js(saved+'.game');
+ assert.equal(result.finished,true);
+ assert.ok(Math.abs(result.players.reduce((sum,p)=>sum+p.stack,0)-200)<1e-8);
+ console.log('Live weighted '+difficulty+' AI and ordinary settlement PASS');
+}
+await go('motion-squeeze','.runout-actions');
+await call('Page.setWebLifecycleState',{state:'frozen'});
+await pause(250);
+await call('Page.setWebLifecycleState',{state:'active'});
+await call('Page.bringToFront');
+// Headless CDP resumes tasks but can leave the tab logically hidden.
+const forcedVisible = await js(`(() => {
+ if (!document.hidden) return false;
+ Object.defineProperty(document, 'hidden', { configurable:true, get:() => false });
+ document.dispatchEvent(new Event('visibilitychange'));
+ return true;
+})()`);
+await js("document.querySelectorAll('.runout-actions button')[1].click()");
+await wait("!!document.querySelector('.peel-actions button')");
+await js("document.querySelector('.peel-actions button').click()");
+await wait("document.querySelector('.standard-cinema header')?.textContent.includes('第 2 / 2 次') && !!document.querySelector('.peel-actions button')");
+await js("document.querySelector('.peel-actions button').click()");
+await wait("document.querySelector('.standard-cinema-actions button:last-child')?.innerText.includes('查看結果')");
+await js("document.querySelector('.standard-cinema-actions button:last-child').click()");
+await wait("!!document.querySelector('.pt-result-summary')");
+await wait(saved+'.game.finished===true');
+const resumed = await js(saved);
+await go('','.pt-result-summary');
+const reloaded = await js(saved);
+assert.deepEqual(reloaded.game.players.map(p=>p.stack),resumed.game.players.map(p=>p.stack));
+assert.deepEqual(reloaded.game.showdownAwards,resumed.game.showdownAwards);
+assert.deepEqual(reloaded.career.transactions,resumed.career.transactions);
+console.log('Chromium emulation: freeze/resume through two runouts and exact settlement replay PASS', {forcedVisible});
+
 // Long-session sample in one isolated page. This is an observation, not a leak-freedom claim.
 await go('motion-quick-fold','.pt-choices');await call('HeapProfiler.collectGarbage');
 const heapStart=await call('Runtime.getHeapUsage'),first=await js(saved+'.game.handNo');
