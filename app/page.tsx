@@ -10,6 +10,7 @@ import { createPortal } from "react-dom";
 import { drawSqueezeCard, peelEdge, peelRect, type PeelEdge, type PeelRect } from "./river-squeeze";
 import { bubbleAdjustment, equityVsShoveRange, shoveRangePercent, tournamentPreflopAction } from "./tournament-strategy";
 import { icmCallThreshold } from "./icm";
+import { callPots, contestedAward, equityShare, wagerDepths, type Contest } from "./decision-pots";
 import { bestScore, buildSidePots, compareScore, completeBoard, type Card, type Suit } from "./poker-engine";
 import { getPreflopAdvice, getTablePosition, positionOpenPercent, type TablePosition } from "./preflop-strategy";
 import { RANGE_POSITIONS, RANGE_RANKS, handsForPosition, positionRangePresets, rangeCell, rangePercent, rangePreset, restoreHandFilter, shouldAutoFold, wasAutoFolded, type HandFilter } from "./hand-filter";
@@ -286,6 +287,7 @@ function awardUncontested(game: Game, winner: number) {
 }
 
 function showdown(game: Game, runs = 1): Game {
+  if (game.finished) return game;
   let remainingDeck = game.deck;
   const boards: Card[][] = [];
   for (let run = 0; run < runs; run++) {
@@ -791,10 +793,10 @@ function mttAiMove(hand: Game, actor: number, field: MttField, rng: () => number
     return tournamentPreflopMove(hand, actor, rng, style, field);
   }
   const pot = potTotal(hand);
-  const equity = estimateEquity(hand, actor, difficulty === "casual" ? 6 : difficulty === "pro" ? 16 : 10, rng);
-  const odds = toCall / Math.max(1, pot + toCall);
+  const call = callPots(hand.players, actor, hand.currentBet, hand.bb, hand.bigBlindAntePaid ?? 0);
+  const { equity, callEquity } = estimateDecisionEquity(hand, actor, difficulty === "casual" ? 6 : difficulty === "pro" ? 16 : 10, rng, call.contests);
   const riskPremium = pressure && depth > 10 ? .055 : 0;
-  if (toCall && equity + .025 < odds + riskPremium && toCall > .5 * big) return act(hand, actor, "fold");
+  if (call.cost > .5 * big && callEquity + .025 < call.odds + riskPremium) return act(hand, actor, "fold");
   const opponents = hand.players.filter((player, index) => index !== actor && !player.folded).length;
   const value = equity > (opponents > 1 ? .49 : .58) + riskPremium;
   const bluff = !pressure && opponents === 1 && hasNutBlocker(seat, hand.board) && rng() < .09;
@@ -929,27 +931,33 @@ function allInEvDelta(game: Game) {
   return { actualDelta, adjustedDelta: actualDelta + expectedPayout - actualPayout, hadAllIn: true };
 }
 
-function estimateEquity(game: Game, actor: number, trials = 42, rng: () => number = Math.random) {
+function estimateDecisionEquity(game: Game, actor: number, trials: number, rng: () => number, contests: Contest[] = []) {
   const seat = game.players[actor];
-  const opponentCount = game.players.filter((player, index) => index !== actor && !player.folded).length;
+  const opponents = game.players.flatMap((player, index) => index !== actor && !player.folded ? [index] : []);
   const known = [...seat.hole, ...game.board];
   const available = makeDeck(rng).filter(card => !known.some(seen => cardKey(seen) === cardKey(card)));
+  const amount = contests.reduce((sum, layer) => sum + layer.amount, 0);
   let points = 0;
+  let contestedPoints = 0;
   for (let trial = 0; trial < trials; trial++) {
     const sample = shuffle(available, rng);
-    let cursor = 0;
-    const opponentHoles: Card[][] = [];
-    for (let i = 0; i < opponentCount; i++) { opponentHoles.push(sample.slice(cursor, cursor + 2)); cursor += 2; }
+    const cursor = opponents.length * 2;
     const board = [...game.board, ...sample.slice(cursor, cursor + 5 - game.board.length)];
     const ourScore = bestScore([...seat.hole, ...board]);
-    const opponentScores = opponentHoles.map(hole => bestScore([...hole, ...board]));
-    let bestOpponent = opponentScores[0] ?? [-1];
-    opponentScores.slice(1).forEach(score => { if (compareScore(score, bestOpponent) > 0) bestOpponent = score; });
-    const comparison = compareScore(ourScore, bestOpponent);
-    if (comparison > 0) points += 1;
-    else if (comparison === 0) points += 1 / (opponentScores.filter(score => compareScore(score, ourScore) === 0).length + 1);
+    const comparisons = Array<number>(game.players.length).fill(0);
+    opponents.forEach((index, offset) => {
+      const hole = sample.slice(offset * 2, offset * 2 + 2);
+      comparisons[index] = compareScore(ourScore, bestScore([...hole, ...board]));
+    });
+    points += equityShare(comparisons, opponents);
+    contestedPoints += contestedAward(comparisons, contests);
   }
-  return points / trials;
+  const equity = points / trials;
+  return { equity, callEquity: amount ? contestedPoints / (amount * trials) : equity };
+}
+
+function estimateEquity(game: Game, actor: number, trials = 42, rng: () => number = Math.random) {
+  return estimateDecisionEquity(game, actor, trials, rng).equity;
 }
 
 function positionBonus(game: Game, actor: number) {
@@ -1185,18 +1193,17 @@ const AI_PERSONALITIES = [
 ];
 function personality(actor: number) { return AI_PERSONALITIES[(actor - 1) % AI_PERSONALITIES.length]; }
 
-function aiMove(game: Game, actor: number, difficulty: Difficulty, field?: MttField | null): Game {
-  const icmAction = tournamentAllInCall(game, actor, field);
+function aiMove(game: Game, actor: number, difficulty: Difficulty, field?: MttField | null, decisionRng: () => number = Math.random, equityRng = decisionRng): Game {
+  const icmAction = tournamentAllInCall(game, actor, field, equityRng);
   if (icmAction) return act(game, actor, icmAction);
-  if (game.tournamentFinishes && game.street === "preflop") return tournamentPreflopMove(game, actor, Math.random, personality(actor).aggression, field);
+  if (game.tournamentFinishes && game.street === "preflop") return tournamentPreflopMove(game, actor, decisionRng, personality(actor).aggression, field);
   const seat = game.players[actor];
   const pot = potTotal(game);
   const toCall = Math.max(0, game.currentBet - seat.streetBet);
-  const potOdds = toCall / Math.max(0.01, pot + toCall);
   const maxTo = seat.streetBet + seat.stack;
   const canRaise = mayRaise(game, actor);
   const opponents = game.players.filter((player, index) => index !== actor && !player.folded).length;
-  const random = Math.random();
+  const random = decisionRng();
   const character = personality(actor);
 
   if (game.street === "preflop") {
@@ -1229,11 +1236,14 @@ function aiMove(game: Game, actor: number, difficulty: Difficulty, field?: MttFi
   }
 
   const trials = difficulty === "casual" ? 18 : difficulty === "hard" ? 64 : 140;
-  let equity = estimateEquity(game, actor, trials);
+  const call = callPots(game.players, actor, game.currentBet, game.bb, game.bigBlindAntePaid ?? 0);
+  const estimates = estimateDecisionEquity(game, actor, trials, equityRng, call.contests);
+  let equity = estimates.equity;
   const wetness = boardWetness(game.board);
   const blocker = hasNutBlocker(seat, game.board);
-  const effectiveStack = Math.min(seat.stack, ...game.players.filter((player, index) => index !== actor && !player.folded).map(player => player.stack));
-  const spr = effectiveStack / Math.max(1, pot);
+  const depths = wagerDepths(game.players, actor, game.currentBet);
+  const effectiveStack = Math.max(0, ...depths.map(opponent => opponent.depth));
+  const spr = depths.length ? effectiveStack / Math.max(1, pot) : Infinity;
   const latePosition = positionBonus(game, actor) >= 0.11;
   const pressure = game.players.filter((player, index) => index !== actor && !player.folded && /加注|ALL-IN/.test(player.lastAction)).length;
 
@@ -1245,7 +1255,7 @@ function aiMove(game: Game, actor: number, difficulty: Difficulty, field?: MttFi
   if (toCall > 0) {
     const foldMargin = difficulty === "casual" ? 0.72 : difficulty === "hard" ? 0.94 : 1.02;
     const bluffCatch = difficulty === "pro" && blocker ? 0.035 : 0;
-    if (equity + bluffCatch < potOdds * foldMargin && random > (difficulty === "casual" ? 0.17 : 0.045) && toCall > 0.5) return act(game, actor, "fold");
+    if (estimates.callEquity + (equity - estimates.equity) + bluffCatch < call.odds * foldMargin && random > (difficulty === "casual" ? 0.17 : 0.045) && call.cost > 0.5) return act(game, actor, "fold");
     const strong = equity > Math.max(difficulty === "pro" ? 0.43 : 0.47, 0.69 - opponents * 0.045);
     const bluffRaise = difficulty === "pro" && blocker && equity < 0.38 && random < 0.105;
     const hardBluff = difficulty === "hard" && random < 0.025;
@@ -1397,8 +1407,8 @@ function aofUnlocked(xp: number) {
   return AOF_THEMES.filter(theme => xp >= theme.unlock).map(theme => theme.id);
 }
 
-function newAof(variant: "run" | "standard" = "run"): AofState {
-  const game = newHand([8,8,8,8], 0, 1, Math.random, [0,0,0,0], undefined, AOF_ANTE);
+function newAof(variant: "run" | "standard" = "run", dealRng: () => number = Math.random, tableId?: string): AofState {
+  const game = newHand([8,8,8,8], 0, 1, dealRng, [0,0,0,0], tableId, AOF_ANTE);
   return {
     game, variant, profits: [], lives: variant === "standard" ? [1,1,1,1] : [3,3,3,3], runNo: 1, runHands: 0,
     runFinished: false, foldReveal: false, xp: 0, streak: 0, bestStreak: 0, theme: "emerald", unlockedThemes: ["emerald"], highlights: [],
@@ -1691,14 +1701,14 @@ function winnerText(game:Game) {
   }).join(" ／ ");
 }
 
-function aofNextHand(state: AofState): AofState {
+function aofNextHand(state: AofState, dealRng: () => number = Math.random): AofState {
   if (!state.game.finished) return state;
   const restart = state.runFinished ?? false;
   const standard = state.variant === "standard";
   const lives = standard ? [1,1,1,1] : restart ? [3,3,3,3] : aofLives(state);
   const stacks = restart ? lives.map(life => life > 0 ? 8 : 0) : state.game.players.map((player,index) => player.stack > 0 ? player.stack : (standard && index > 0) || lives[index] > 0 ? 8 : 0);
   const completedBoss = restart && state.bossLastResult === "complete";
-  const game = newHand(stacks,(state.game.button+1)%4,state.game.handNo+1,Math.random,[0,0,0,0],state.game.tableId,AOF_ANTE);
+  const game = newHand(stacks,(state.game.button+1)%4,state.game.handNo+1,dealRng,[0,0,0,0],state.game.tableId,AOF_ANTE);
   return {
     ...state, lives, runNo: restart ? (state.runNo ?? 1)+1 : state.runNo ?? 1,
     runHands: restart ? 0 : state.runHands ?? 0, runFinished: false, cashOutEarly: false, foldReveal: false, revealStep: undefined,
