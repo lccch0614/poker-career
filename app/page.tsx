@@ -10,6 +10,7 @@ import { createPortal } from "react-dom";
 import { drawSqueezeCard, peelEdge, peelRect, type PeelEdge, type PeelRect } from "./river-squeeze";
 import { bubbleAdjustment, equityVsShoveRange, shoveRangePercent, tournamentPreflopAction } from "./tournament-strategy";
 import { icmCallThreshold } from "./icm";
+import { weightedOpponentSampler, type RangeOpponent } from "./postflop-range";
 import { callPots, contestedAward, equityShare, wagerDepths, type Contest } from "./decision-pots";
 import { bestScore, buildSidePots, compareScore, completeBoard, type Card, type Suit } from "./poker-engine";
 import { getPreflopAdvice, getTablePosition, positionOpenPercent, type TablePosition } from "./preflop-strategy";
@@ -931,22 +932,26 @@ function allInEvDelta(game: Game) {
   return { actualDelta, adjustedDelta: actualDelta + expectedPayout - actualPayout, hadAllIn: true };
 }
 
-function estimateDecisionEquity(game: Game, actor: number, trials: number, rng: () => number, contests: Contest[] = []) {
+function estimateDecisionEquity(game: Game, actor: number, trials: number, rng: () => number, contests: Contest[] = [], range?: { opponents: RangeOpponent[]; pro: boolean }) {
   const seat = game.players[actor];
   const opponents = game.players.flatMap((player, index) => index !== actor && !player.folded ? [index] : []);
   const known = [...seat.hole, ...game.board];
   const available = makeDeck(rng).filter(card => !known.some(seen => cardKey(seen) === cardKey(card)));
+  const weighted = range && weightedOpponentSampler(range.opponents, available, activeTableSize(game), range.pro, rng);
+  if (weighted) trials = weighted.trials;
   const amount = contests.reduce((sum, layer) => sum + layer.amount, 0);
   let points = 0;
   let contestedPoints = 0;
   for (let trial = 0; trial < trials; trial++) {
-    const sample = shuffle(available, rng);
-    const cursor = opponents.length * 2;
+    const draw = weighted?.sample();
+    const cursor = draw ? 0 : opponents.length * 2;
+    const sample = draw && game.board.length === 5 ? []
+      : shuffle(draw ? available.filter(card => !draw.used.has(card)) : available, rng);
     const board = [...game.board, ...sample.slice(cursor, cursor + 5 - game.board.length)];
     const ourScore = bestScore([...seat.hole, ...board]);
     const comparisons = Array<number>(game.players.length).fill(0);
     opponents.forEach((index, offset) => {
-      const hole = sample.slice(offset * 2, offset * 2 + 2);
+      const hole = draw?.hands.get(index) ?? sample.slice(offset * 2, offset * 2 + 2);
       comparisons[index] = compareScore(ourScore, bestScore([...hole, ...board]));
     });
     points += equityShare(comparisons, opponents);
@@ -1193,7 +1198,7 @@ const AI_PERSONALITIES = [
 ];
 function personality(actor: number) { return AI_PERSONALITIES[(actor - 1) % AI_PERSONALITIES.length]; }
 
-function aiMove(game: Game, actor: number, difficulty: Difficulty, field?: MttField | null, decisionRng: () => number = Math.random, equityRng = decisionRng): Game {
+function aiMove(game: Game, actor: number, difficulty: Difficulty, field?: MttField | null, decisionRng: () => number = Math.random, equityRng = decisionRng, onPostflop?: (decision: PostflopDecision) => void): Game {
   const icmAction = tournamentAllInCall(game, actor, field, equityRng);
   if (icmAction) return act(game, actor, icmAction);
   if (game.tournamentFinishes && game.street === "preflop") return tournamentPreflopMove(game, actor, decisionRng, personality(actor).aggression, field);
@@ -1235,15 +1240,67 @@ function aiMove(game: Game, actor: number, difficulty: Difficulty, field?: MttFi
     return act(game, actor, "raise", Math.min(maxTo, target));
   }
 
+  const decision = proposePostflop(game, actor, difficulty, random, equityRng);
+  onPostflop?.(decision);
+  return act(game, actor, decision.action, decision.target);
+}
+
+function publicOpponentRanges(game: Game, actor: number): RangeOpponent[] {
+  const actions = game.players.map((): RangeOpponent["actions"] => []);
+  let previous: HandFrame | undefined;
+  for (const frame of game.timeline ?? []) {
+    if (frame.actor !== null) {
+      const seat = frame.players[frame.actor];
+      const sameStreet = previous?.street === frame.street ? previous : undefined;
+      const before = sameStreet?.players[frame.actor]?.streetBet ?? 0;
+      const paid = Math.max(0, seat.streetBet - before);
+      const oldBet = sameStreet?.currentBet ?? 0;
+      if (!seat.folded && (!previous || frame.id > previous.id)) {
+        const kind = frame.currentBet > oldBet + 1e-8 && /^(下注|加注|ALL-IN)/.test(seat.lastAction)
+          ? "bet" : paid > 0 ? "call" : "check";
+        actions[frame.actor].push({ kind, board: frame.board, size: paid / Math.max(game.bigBlind ?? 1, frame.pot - paid) });
+      }
+    }
+    previous = frame;
+  }
+  return game.players.flatMap((player, index) => index !== actor && !player.folded ? [{
+    seat: index,
+    position: tablePosition(game, index),
+    profile: personality(index) ?? { aggression: 0, caution: 0 },
+    actions: actions[index]
+  }] : []);
+}
+
+type PostflopDecision = {
+  action: HeroAction;
+  target?: number;
+  estimates: { equity: number; callEquity: number };
+  call: ReturnType<typeof callPots>;
+  spr: number;
+  model: "uniform" | "weighted";
+};
+
+function proposePostflop(game: Game, actor: number, difficulty: Difficulty, random: number, equityRng: () => number): PostflopDecision {
+  const seat = game.players[actor];
+  const pot = potTotal(game);
+  const toCall = Math.max(0, game.currentBet - seat.streetBet);
+  const maxTo = seat.streetBet + seat.stack;
+  const canRaise = mayRaise(game, actor);
+  const opponents = game.players.filter((player, index) => index !== actor && !player.folded).length;
+  const character = personality(actor);
   const trials = difficulty === "casual" ? 18 : difficulty === "hard" ? 64 : 140;
   const call = callPots(game.players, actor, game.currentBet, game.bb, game.bigBlindAntePaid ?? 0);
-  const estimates = estimateDecisionEquity(game, actor, trials, equityRng, call.contests);
+  const range = difficulty !== "casual" && opponents > 0
+    ? { opponents: publicOpponentRanges(game, actor), pro: difficulty === "pro" }
+    : undefined;
+  const estimates = estimateDecisionEquity(game, actor, trials, equityRng, call.contests, range);
   let equity = estimates.equity;
   const wetness = boardWetness(game.board);
   const blocker = hasNutBlocker(seat, game.board);
   const depths = wagerDepths(game.players, actor, game.currentBet);
   const effectiveStack = Math.max(0, ...depths.map(opponent => opponent.depth));
   const spr = depths.length ? effectiveStack / Math.max(1, pot) : Infinity;
+  const diagnostics = { estimates, call, spr, model: range ? "weighted" as const : "uniform" as const };
   const latePosition = positionBonus(game, actor) >= 0.11;
   const pressure = game.players.filter((player, index) => index !== actor && !player.folded && /加注|ALL-IN/.test(player.lastAction)).length;
 
@@ -1255,7 +1312,7 @@ function aiMove(game: Game, actor: number, difficulty: Difficulty, field?: MttFi
   if (toCall > 0) {
     const foldMargin = difficulty === "casual" ? 0.72 : difficulty === "hard" ? 0.94 : 1.02;
     const bluffCatch = difficulty === "pro" && blocker ? 0.035 : 0;
-    if (estimates.callEquity + (equity - estimates.equity) + bluffCatch < call.odds * foldMargin && random > (difficulty === "casual" ? 0.17 : 0.045) && call.cost > 0.5) return act(game, actor, "fold");
+    if (estimates.callEquity + (equity - estimates.equity) + bluffCatch < call.odds * foldMargin && random > (difficulty === "casual" ? 0.17 : 0.045) && call.cost > 0.5) return { action: "fold", ...diagnostics };
     const strong = equity > Math.max(difficulty === "pro" ? 0.43 : 0.47, 0.69 - opponents * 0.045);
     const bluffRaise = difficulty === "pro" && blocker && equity < 0.38 && random < 0.105;
     const hardBluff = difficulty === "hard" && random < 0.025;
@@ -1263,9 +1320,9 @@ function aiMove(game: Game, actor: number, difficulty: Difficulty, field?: MttFi
       const size = difficulty === "casual" ? 0.42 : difficulty === "hard" ? (wetness > 0.55 ? 0.68 : 0.5) : wetness > 0.62 ? 0.8 : 0.55;
       const jam = strong && spr < 1.15 && equity > 0.58;
       const target = jam ? maxTo : Math.min(maxTo, game.currentBet + Math.max(game.minRaise, pot * size));
-      return act(game, actor, "raise", target);
+      return { action: "raise", target, ...diagnostics };
     }
-    return act(game, actor, "checkcall");
+    return { action: "checkcall", ...diagnostics };
   }
 
   const valueThreshold = Math.max(difficulty === "pro" ? 0.31 : 0.35, 0.58 - opponents * 0.04);
@@ -1275,12 +1332,12 @@ function aiMove(game: Game, actor: number, difficulty: Difficulty, field?: MttFi
     let size = difficulty === "casual" ? 0.42 : difficulty === "hard" ? (wetness > 0.55 ? 0.7 : 0.45) : wetness < 0.34 ? 0.33 : wetness > 0.64 ? 0.78 : 0.55;
     if (difficulty === "pro" && game.street === "river" && (equity > 0.72 || blocker && equity < 0.3)) size = 1.08;
     const target = Math.min(maxTo, Math.max(game.currentBet + game.minRaise, seat.streetBet + Math.max(1, pot * size)));
-    return act(game, actor, "raise", target);
+    return { action: "raise", target, ...diagnostics };
   }
-  return act(game, actor, "checkcall");
+  return { action: "checkcall", ...diagnostics };
 }
 
-function recordAiStudyDecision(before: Game, after: Game, actor: number, difficulty: Difficulty): Game {
+function recordAiStudyDecision(before: Game, after: Game, actor: number, difficulty: Difficulty, decisionContext?: PostflopDecision): Game {
   if (after === before || after.actionId === before.actionId) return after;
   const frame = after.timeline[before.timeline.length] ?? after.timeline[after.timeline.length - 1];
   const action = frame?.action ?? `${before.players[actor].name} 完成行動`;
@@ -1310,21 +1367,22 @@ function recordAiStudyDecision(before: Game, after: Game, actor: number, difficu
       : `實際行動偏離主要策略，屬於${DIFFICULTY_INFO[difficulty].label}模式嘅混合頻率或exploit調整。`;
     metrics = [`手牌 ${advice.hand}`, `Open range ${advice.openPercent}%`, `Range分數 ${Math.round(advice.score * 100)}`, ...metrics];
   } else {
-    const pot = potTotal(before);
-    const toCall = Math.max(0, before.currentBet - seat.streetBet);
-    const potOdds = toCall / Math.max(0.01, pot + toCall);
-    const equity = estimateEquity(before, actor, 48);
+    const context = decisionContext;
+    const equity = context?.estimates.equity ?? estimateEquity(before, actor, 48);
     const wetness = boardWetness(before.board);
     const blocker = hasNutBlocker(seat, before.board);
-    const opponents = before.players.filter((player, index) => index !== actor && !player.folded).map(player => player.stack);
-    const spr = Math.min(seat.stack, ...(opponents.length ? opponents : [seat.stack])) / Math.max(1, pot);
-    range = `${STREET_LABEL[before.street]} range · ${HAND_LABEL[bestScore([...seat.hole, ...before.board])[0]]}`;
-    detail = action.includes("棄牌") ? "估算勝率未達繼續門檻，保留較強嘅繼續range。"
-      : action.includes("跟注") || action.includes("過牌") ? "保留中等牌力及bluff-catcher，避免將range過度擴大。"
-      : blocker && equity < 0.42 ? "持有關鍵blocker，因此把部分組合加入混合bluff。"
-      : wetness > 0.6 ? "濕潤牌面使用較大尺度，向聽牌收取價值並保護range。"
-      : "牌力或range優勢足以主動下注，尺度按SPR及牌面結構調整。";
-    metrics = [`Equity ${Math.round(equity * 100)}%`, `Pot odds ${Math.round(potOdds * 100)}%`, `SPR ${spr.toFixed(1)}`, `牌面濕度 ${Math.round(wetness * 100)}%${blocker ? " · Blocker" : ""}`, ...metrics];
+    range = `${STREET_LABEL[before.street]} · ${context?.model === "weighted" ? "按公開牌局加權範圍" : "均勻範圍估算"} · ${HAND_LABEL[bestScore([...seat.hole, ...before.board])[0]]}`;
+    detail = "AI 以模擬估算牌力及跟注價值，並按難度、下注尺度與玩家風格選擇行動。";
+    metrics = [
+      `整體權益約 ${Math.round(equity * 100)}%`,
+      ...(context && context.call.cost > 0 ? [
+        `跟注權益約 ${Math.round(context.estimates.callEquity * 100)}%`,
+        `跟注門檻 ${Math.round(context.call.odds * 100)}%`
+      ] : []),
+      ...(context && Number.isFinite(context.spr) ? [`SPR ${context.spr.toFixed(1)}`] : []),
+      `牌面濕度 ${Math.round(wetness * 100)}%${blocker ? " · Blocker" : ""}`,
+      ...metrics
+    ];
   }
   const decision: AiStudyDecision = {
     id: `${before.tableId}-${before.handNo}-${before.actionId}-${actor}`,
@@ -2627,8 +2685,10 @@ export default function Home() {
     const timer = window.setTimeout(() => {
       setGame(previous => {
         if (previous.turn !== actor || previous.finished) return previous;
-        const moved = aiMove(previous, actor, difficulty, mtt);
-        return recordAiStudyDecision(previous, moved, actor, difficulty);
+        let decisionContext: PostflopDecision | undefined;
+        const moved = aiMove(previous, actor, difficulty, mtt, Math.random, Math.random,
+          decision => { decisionContext = decision; });
+        return recordAiStudyDecision(previous, moved, actor, difficulty, decisionContext);
       });
     }, quickFold && gameMode === "cash" && (game.players[0].folded || queuedFold) ? 0 : 360 + Math.random() * 360);
     return () => window.clearTimeout(timer);
