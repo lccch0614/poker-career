@@ -11,6 +11,7 @@ import { drawSqueezeCard, peelEdge, peelRect, type PeelEdge, type PeelRect } fro
 import { bubbleAdjustment, equityVsShoveRange, shoveRangePercent, tournamentPreflopAction } from "./tournament-strategy";
 import { icmCallThreshold } from "./icm";
 import { weightedOpponentSampler, type RangeOpponent } from "./postflop-range";
+import { callSensitivity, resolveReplayPractice, type RaiseContext, type ReplayActionKey, type ReplayChoice, type ReplaySnapshot, type ReplayTopic } from "./replay-practice";
 import { callPots, contestedAward, equityShare, wagerDepths, type Contest } from "./decision-pots";
 import { bestScore, buildSidePots, compareScore, completeBoard, type Card, type Suit } from "./poker-engine";
 import { getPreflopAdvice, getTablePosition, positionOpenPercent, type TablePosition } from "./preflop-strategy";
@@ -148,7 +149,7 @@ function makeDeck(rng: () => number = Math.random) {
 const PRESET_LABELS:Record<Preset,string>={open2:"2BB",open25:"2.5BB",open3:"3BB",half:"½ 池",pot:"全池",x2:"×2",x3:"×3",allin:"All-in"};
 function portraitCard(card: Card) { return `${card.rank === 10 ? "10" : RANK_LABEL[card.rank] ?? card.rank}${SUIT_GLYPH[card.suit]}`; }
 function cardKey(card: Card) { return `${card.rank}${card.suit}`; }
-function canAct(seat: Seat) { return !seat.folded && !seat.allIn && seat.stack > 0; }
+function canAct(seat: Pick<Seat, "folded" | "allIn" | "stack">) { return !seat.folded && !seat.allIn && seat.stack > 0; }
 function potTotal(game: Game) { return game.players.reduce((sum, player) => sum + player.totalBet, 0); }
 // With no opponent able to wager further, run out once the remaining player has matched every live bet.
 function forcedRunoutReady(game: Game): boolean {
@@ -163,7 +164,7 @@ function forcedRunoutReady(game: Game): boolean {
 }
 // A short all-in requires a response but does not by itself reopen raising.
 // The existing hand timeline also lets old saves recover the same rights.
-function mayRaise(game: Game, actor: number, allowUncalledAofShove = false): boolean {
+function mayRaise(game: RaiseContext, actor: number, allowUncalledAofShove = false): boolean {
   const seat = game.players[actor];
   if (!seat || !canAct(seat) || seat.streetBet + seat.stack <= game.currentBet + 1e-8) return false;
   // A wager cannot be raised when no other live opponent has chips to respond.
@@ -2334,32 +2335,35 @@ function makeScenarioGame(kind: ScenarioKind, sequence: number) {
   return { ...game, timeline: [captureFrame(game, prompt, null)] };
 }
 
-function ScenarioTrainer({ plan, onClose }: { plan: PracticePlan | null; onClose: () => void }) {
-  const initialKind = plan?.kinds[0] ?? "btn_open";
+function ScenarioTrainer({ plan, onClose, reviewTopic }: { plan: PracticePlan | null; onClose: () => void; reviewTopic?: { kind: ReplayTopic; fallback: boolean } }) {
+  const initialKind = reviewTopic?.kind ?? plan?.kinds[0] ?? "btn_open";
   const [kind, setKind] = useState<ScenarioKind>(initialKind);
   const [sequence, setSequence] = useState(1);
   const [game, setGame] = useState(() => makeScenarioGame(initialKind, 1));
   const [answer, setAnswer] = useState<CoachReview | null>(null);
+  const accepted = useRef(false);
   const [summary, setSummary] = useState({ answered: 0, score: 0, loss: 0 });
   const hero = game.players[0];
   const pot = potTotal(game);
   const toCall = Math.max(0, game.currentBet - hero.streetBet);
   const raiseTarget = kind === "btn_open" ? 2.5 : kind === "blind_defence" ? 9.5 : kind === "vs_threebet" ? 21 : kind === "face_checkraise" ? 36 : suggestedRaiseTarget(game);
-  const changeKind = (next: ScenarioKind) => { setKind(next); setSequence(value => value + 1); setGame(makeScenarioGame(next, sequence + 1)); setAnswer(null); };
-  const nextQuestion = () => { const next = sequence + 1; const nextKind = plan ? plan.kinds[summary.answered % plan.kinds.length] : kind; setSequence(next); setKind(nextKind); setGame(makeScenarioGame(nextKind, next)); setAnswer(null); };
-  const restart = () => { const next = sequence + 1; const nextKind = plan?.kinds[0] ?? kind; setSequence(next); setKind(nextKind); setGame(makeScenarioGame(nextKind, next)); setAnswer(null); setSummary({ answered: 0, score: 0, loss: 0 }); };
+  const changeKind = (next: ScenarioKind) => { setKind(next); setSequence(value => value + 1); setGame(makeScenarioGame(next, sequence + 1)); setAnswer(null); accepted.current = false; };
+  const nextQuestion = () => { const next = sequence + 1; const nextKind = plan ? plan.kinds[summary.answered % plan.kinds.length] : kind; setSequence(next); setKind(nextKind); setGame(makeScenarioGame(nextKind, next)); setAnswer(null); accepted.current = false; };
+  const restart = () => { const next = sequence + 1; const nextKind = plan?.kinds[0] ?? kind; setSequence(next); setKind(nextKind); setGame(makeScenarioGame(nextKind, next)); setAnswer(null); accepted.current = false; setSummary({ answered: 0, score: 0, loss: 0 }); };
   const choose = (action: HeroAction) => {
-    if (answer) return;
+    if (accepted.current) return;
+    accepted.current = true;
     const review = rateHeroDecision(game, action, action === "raise" ? raiseTarget : 0);
     setAnswer(review);
     setSummary(previous => ({ answered: previous.answered + 1, score: previous.score + review.score, loss: previous.loss + review.evLoss }));
   };
 
-  return <div className="review-overlay" role="dialog" aria-modal="true" aria-label="情境訓練模式">
-    <section className="review-modal scenario-modal">
-      <header className="review-header"><div><span>SCENARIO LAB</span><h2>情境訓練模式</h2></div><button onClick={onClose} aria-label="關閉情境訓練">×</button></header>
+  const content = <section className="review-modal scenario-modal">
+      <header className="review-header"><div><span>SCENARIO LAB</span><h2 tabIndex={-1} data-practice-heading={reviewTopic ? "" : undefined}>{reviewTopic ? "生成主題練習" : "情境訓練模式"}</h2></div>{reviewTopic
+        ? <button className="practice-return" onClick={onClose}>返回原重播</button>
+        : <button onClick={onClose} aria-label="關閉情境訓練">×</button>}</header>
       <div className="scenario-content">
-        {plan ? <div className="practice-focus"><div><span>LEAK FINDER PERSONAL DRILL</span><b>{plan.label}</b><p>{plan.reason}</p></div><strong>{Math.min(summary.answered + (answer ? 0 : 1), 10)} / 10</strong></div> : <nav className="scenario-tabs">{(Object.keys(SCENARIO_INFO) as ScenarioKind[]).map(item => <button key={item} className={item === kind ? "active" : ""} onClick={() => changeKind(item)}><b>{SCENARIO_INFO[item].label}</b><small>{SCENARIO_INFO[item].short}</small></button>)}</nav>}
+        {reviewTopic ? <p className="practice-source">{reviewTopic.fallback ? "舊紀錄資料不足，以下係同主題嘅生成題，並非原牌局。" : "延伸練習 · 以下係同主題嘅生成題。"}</p> : plan ? <div className="practice-focus"><div><span>LEAK FINDER PERSONAL DRILL</span><b>{plan.label}</b><p>{plan.reason}</p></div><strong>{Math.min(summary.answered + (answer ? 0 : 1), 10)} / 10</strong></div> : <nav className="scenario-tabs">{(Object.keys(SCENARIO_INFO) as ScenarioKind[]).map(item => <button key={item} className={item === kind ? "active" : ""} onClick={() => changeKind(item)}><b>{SCENARIO_INFO[item].label}</b><small>{SCENARIO_INFO[item].short}</small></button>)}</nav>}
         <div className="scenario-score"><span>{plan ? "個人化訓練" : "本次訓練"}</span><b>{summary.answered}{plan ? "/10" : ""} 題</b></div>
         <section className="scenario-question">
           <div className="scenario-heading"><div><span>{SCENARIO_INFO[kind].short} · 第 {sequence} 題</span><h3>{SCENARIO_INFO[kind].label}</h3><p>{game.message}</p></div><div><span>位置</span><b>{displayPosition(game, 0)}</b></div></div>
@@ -2370,52 +2374,221 @@ function ScenarioTrainer({ plan, onClose }: { plan: PracticePlan | null; onClose
         </section>
         <p className="model-note">訓練結果唔會改動正式牌桌籌碼；自動評分暫停使用。</p>
       </div>
-    </section>
-  </div>;
+    </section>;
+  return reviewTopic ? content : <div className="review-overlay" role="dialog" aria-modal="true" aria-label="情境訓練模式">{content}</div>;
 }
 
 function opponentHoleVisible(finished: boolean, street: Street, folded: boolean, studyMode: boolean) {
   return finished && (studyMode || street === "showdown" && !folded);
 }
 
-function HandReviewModal({ returnToTurn, history, selectedId, replayIndex, studyMode, onStudyMode, onSelect, onReplay, onToggleFavourite, onClose }: {
-  returnToTurn?:()=>void;history: HandRecord[]; selectedId: string | null; replayIndex: number;
+type ReplayPracticeView = { key: ReplayActionKey; topic: ReplayTopic } & (
+  { source: "exact"; snapshot: ReplaySnapshot } | { source: "fallback" | "follow-up" }
+);
+
+function practiceChoiceLabel(choice: ReplayChoice, cost: number) {
+  if (choice.kind === "fold") return "棄牌";
+  if (choice.kind === "call") return `跟注 ${fmt(cost)} BB`;
+  return `加注至 ${fmt(choice.target)} BB`;
+}
+
+function ReplayDecisionPractice({ snapshot, onAnswer, onReturn, onFollowUp }: {
+  snapshot: ReplaySnapshot;
+  onAnswer: (choice: ReplayChoice) => ReplayChoice | null;
+  onReturn: () => void;
+  onFollowUp: () => void;
+}) {
+  const [size, setSize] = useState(String(snapshot.raise?.min ?? ""));
+  const [feedback, setFeedback] = useState<{ original: ReplayChoice; choice: ReplayChoice } | null>(null);
+  const [unavailable, setUnavailable] = useState(false);
+  const [sensitivity, setSensitivity] = useState<ReturnType<typeof callSensitivity> | null>(null);
+  const accepted = useRef(false);
+  const feedbackHeading = useRef<HTMLHeadingElement>(null);
+  useLayoutEffect(() => {
+    if (feedback) feedbackHeading.current?.focus();
+  }, [feedback]);
+  const rawTarget = Number(size);
+  const legalTarget = snapshot.raise && size.trim() !== "" && Number.isFinite(rawTarget)
+    && rawTarget >= snapshot.raise.min && rawTarget <= snapshot.raise.max
+    ? raiseAmount(rawTarget, snapshot.raise.min, snapshot.raise.max) : null;
+  const submit = (choice: ReplayChoice) => {
+    if (accepted.current) return;
+    accepted.current = true;
+    const original = onAnswer(choice);
+    if (original) setFeedback({ original, choice });
+    else setUnavailable(true);
+  };
+  const labels = { fold: "棄牌", check: "過牌", call: "跟注", bet: "下注", raise: "加注至" };
+  const sameChoice = feedback && feedback.original.kind === feedback.choice.kind &&
+    (feedback.original.kind !== "raise" || feedback.choice.kind === "raise" && feedback.choice.target === feedback.original.target);
+  return <section className="review-modal replay-practice-modal">
+    <header className="review-header">
+      <div><span>RIVER PRACTICE</span><h2 tabIndex={-1} data-practice-heading>重做呢一步</h2></div>
+      <button className="practice-return" onClick={onReturn}>返回原重播</button>
+    </header>
+    <div className="replay-practice-body">
+      <p className="practice-source">已完成 Cash Game · 河牌 · 單挑面對下注</p>
+      <div className="replay-practice-cards">
+        <div><span>當時公共牌</span><div className="scenario-board">{snapshot.board.map((card, index) => <CardView key={index} card={card} mini />)}</div></div>
+        <div><span>你嘅底牌</span><div className="scenario-board">{snapshot.hero.map((card, index) => <CardView key={index} card={card} mini />)}</div></div>
+      </div>
+      <dl className="practice-facts">
+        <div><dt>跟注前底池</dt><dd>{fmt(snapshot.pot)} BB</dd></div>
+        <div><dt>實際要補</dt><dd>{fmt(snapshot.call)} BB</dd></div>
+        <div><dt>跟注後可再爭奪嘅有效籌碼</dt><dd>{fmt(snapshot.effectiveBehind)} BB</dd></div>
+        <div><dt>剩餘籌碼 · 你／對手</dt><dd>{fmt(snapshot.heroBehind)}／{fmt(snapshot.opponentBehind)} BB</dd></div>
+      </dl>
+      <details className="practice-history"><summary>查看當時已發生嘅行動</summary>
+        <ol>{snapshot.actions.map((action, index) => <li key={index}>{STREET_LABEL[action.street]} · {action.seat === 0 ? "你" : `對手 ${action.seat}`} {labels[action.kind]}{action.amount > 0 ? ` ${fmt(action.amount)} BB` : ""}</li>)}</ol>
+      </details>
+      {!feedback && !unavailable && <section className="practice-pick" aria-label="你會點打">
+        <h3>你會點打？</h3>
+        {snapshot.raise && <div className="practice-size">
+          <label>加注至（BB） <input type="number" inputMode="decimal" min={snapshot.raise.min} max={snapshot.raise.max} step="any" value={size} onChange={event => setSize(event.target.value)} /></label>
+          <small>{fmt(snapshot.raise.min)}–{fmt(snapshot.raise.max)} BB</small>
+        </div>}
+        <div className="practice-actions">
+          <button type="button" onClick={() => submit({ kind: "fold" })}>棄牌</button>
+          <button type="button" onClick={() => submit({ kind: "call" })}>跟注 {fmt(snapshot.call)} BB</button>
+          {snapshot.raise && <button type="button" disabled={legalTarget === null} onClick={() => legalTarget !== null && submit({ kind: "raise", target: legalTarget })}>加注{legalTarget === null ? "" : `至 ${fmt(legalTarget)} BB`}</button>}
+        </div>
+        {!snapshot.raise && <p>按當時籌碼和下注規則，呢一步唔可以加注。</p>}
+      </section>}
+      {unavailable && <p role="status">原牌局資料已變更，可以返回重播或練習同一主題。</p>}
+      {feedback && <section className="practice-feedback" aria-label="決策比較">
+        <h3 tabIndex={-1} ref={feedbackHeading}>決策比較</h3>
+        <dl><div><dt>原本選擇</dt><dd>{practiceChoiceLabel(feedback.original, snapshot.call)}</dd></div>
+          <div><dt>今次選擇</dt><dd>{practiceChoiceLabel(feedback.choice, snapshot.call)}</dd></div></dl>
+        <p>{sameChoice ? "兩次選擇相同。" : "兩次選擇不同。"} 棄牌毋須再投入。跟注盈虧平衡需要 <strong>{fmt(snapshot.breakEven * 100)}%</strong> 攤牌權益，平分按分得比例計。</p>
+        <p>計法 · {snapshot.guaranteed > 0 ? `（${fmt(snapshot.call)} − ${fmt(snapshot.guaranteed)} 已確定可收回）` : fmt(snapshot.call)} ÷ {fmt(snapshot.contestedAfterCall)} BB 可爭奪底池。{snapshot.contestedAfterCall + snapshot.guaranteed < snapshot.pot + snapshot.call - 1e-8 ? " 已排除你跟注後無資格爭奪嘅部分。" : ""}</p>
+        {snapshot.raise && <p>加注另外要估計對手會棄咩牌、用咩牌跟。單憑跟注門檻，無法判斷加注值唔值。</p>}
+        <details className="practice-history" onToggle={event => {
+          if (event.currentTarget.open && !sensitivity) setSensitivity(callSensitivity(snapshot));
+        }}><summary>查看假設範圍例子</summary>
+          {sensitivity?.length ? <>
+            <p>假設對手下注範圍只由「你會贏」同「你會輸」嘅組合組成，省略平分。以下係假設情境嘅跟注平均淨值。</p>
+            <ul>{sensitivity.map(({ share, net }) => <li key={share}>能贏嘅組合佔 {fmt(share * 100)}% · {net > 1e-8 ? "+" : ""}{fmt(net)} BB</li>)}</ul>
+          </> : <p>呢個局面無法套用上述假設，仍可用跟注門檻作比較。</p>}
+        </details>
+        <button type="button" onClick={onFollowUp}>練習相關情境 →</button>
+      </section>}
+    </div>
+  </section>;
+}
+
+function ReplayPracticeDialog({ view, onAnswer, onReturn, onFollowUp }: {
+  view: ReplayPracticeView;
+  onAnswer: (choice: ReplayChoice) => ReplayChoice | null;
+  onReturn: () => void;
+  onFollowUp: () => void;
+}) {
+  const dialog = useRef<HTMLDialogElement>(null);
+  useLayoutEffect(() => {
+    const element = dialog.current;
+    element?.showModal();
+    return () => element?.close();
+  }, []);
+  useLayoutEffect(() => {
+    dialog.current?.querySelector<HTMLElement>("[data-practice-heading]")?.focus();
+  }, [view.source]);
+  return <dialog className="review-practice-layer" aria-label={view.source === "exact" ? "重做呢一步" : "生成主題練習"} ref={dialog}
+    onCancel={event => { event.preventDefault(); onReturn(); }}>
+    {view.source === "exact"
+      ? <ReplayDecisionPractice snapshot={view.snapshot} onAnswer={onAnswer} onReturn={onReturn} onFollowUp={onFollowUp} />
+      : <ScenarioTrainer plan={null} reviewTopic={{ kind: view.topic, fallback: view.source === "fallback" }} onClose={onReturn} />}
+  </dialog>;
+}
+
+function HandReviewModal({ returnToTurn, unfinishedHandId, history, selectedId, replayIndex, studyMode, onStudyMode, onSelect, onReplay, onToggleFavourite, onClose }: {
+  returnToTurn?:()=>void;unfinishedHandId?: string | null;history: HandRecord[]; selectedId: string | null; replayIndex: number;
   studyMode: boolean; onStudyMode: () => void;
   onSelect: (id: string) => void; onReplay: (index: number) => void;
   onToggleFavourite: (id: string) => void; onClose: () => void;
 }) {
   const ordered = [...history].sort((a, b) => Number(b.favourite) - Number(a.favourite) || b.completedAt - a.completedAt);
   const selected = history.find(hand => hand.id === selectedId) ?? ordered[0];
+  const replayAmount = (amount: number | undefined) => typeof amount === "number" && Number.isFinite(amount) ? fmt(amount) : "—";
   const frame = selected?.frames[Math.min(replayIndex, Math.max(0, selected.frames.length - 1))];
   const lastFrame = !!selected && replayIndex >= selected.frames.length - 1;
-  const streetStarts = selected ? (["preflop", "flop", "turn", "river"] as Street[]).map(street => ({ street, index: selected.frames.findIndex(item => item.street === street) })).filter(item => item.index >= 0) : [];
+  const streetStarts = selected ? (["preflop", "flop", "turn", "river"] as Street[]).map(street => ({ street, index: selected.frames.findIndex(item => item?.street === street) })).filter(item => item.index >= 0) : [];
+  const [practice, setPractice] = useState<ReplayPracticeView | null>(null);
+  const replayScroller = useRef<HTMLElement>(null);
+  const listScroller = useRef<HTMLElement>(null);
+  const returnPosition = useRef<{ replayY: number; listX: number; listY: number; focus: string } | null>(null);
+  useLayoutEffect(() => {
+    if (practice || !returnPosition.current) return;
+    const position = returnPosition.current;
+    returnPosition.current = null;
+    replayScroller.current?.querySelector<HTMLElement>(`[data-replay-practice="${position.focus}"]`)?.focus({ preventScroll: true });
+    if (replayScroller.current) replayScroller.current.scrollTop = position.replayY;
+    if (listScroller.current) listScroller.current.scrollTo(position.listX, position.listY);
+  }, [practice]);
+  const riverDrills = practice ? [] : selected?.frames.flatMap((item, index) => {
+    if (item?.actor !== 0 || item.street !== "river" || !Number.isInteger(item.id)) return [];
+    const key = { handId: selected.id, frameId: item.id };
+    const resolution = resolveReplayPractice(selected, key, unfinishedHandId ?? null, mayRaise);
+    return resolution ? [{ key, index, drill: resolution.drill }] : [];
+  }) ?? [];
+  const currentDrill = riverDrills.find(item => item.index === replayIndex);
+  const openPractice = (item: typeof riverDrills[number], focus: string) => {
+    returnPosition.current = {
+      replayY: replayScroller.current?.scrollTop ?? 0,
+      listX: listScroller.current?.scrollLeft ?? 0,
+      listY: listScroller.current?.scrollTop ?? 0,
+      focus,
+    };
+    setPractice(item.drill.kind === "exact"
+      ? { key: item.key, topic: item.drill.topic, source: "exact", snapshot: item.drill.snapshot }
+      : { key: item.key, topic: item.drill.topic, source: "fallback" });
+  };
+  if (practice) return <ReplayPracticeDialog view={practice} onReturn={() => setPractice(null)} onFollowUp={() =>
+    setPractice({ key: practice.key, topic: practice.topic, source: "follow-up" })}
+    onAnswer={choice => {
+      const source = history.find(hand => hand.id === practice.key.handId);
+      if (!source) return null;
+      const resolution = resolveReplayPractice(source, practice.key, unfinishedHandId ?? null, mayRaise);
+      if (!resolution || !("original" in resolution)) return null;
+      const raise = resolution.drill.snapshot.raise;
+      if (choice.kind === "raise" && (!raise || !Number.isFinite(choice.target) || choice.target < raise.min || choice.target > raise.max)) return null;
+      return resolution.original;
+    }} />;
+
 
   return <div className="review-overlay" role="dialog" aria-modal="true" aria-label="牌局紀錄及重播">
     <section className="review-modal">{returnToTurn && <button className="pt-return-turn" onClick={returnToTurn}>輪到你 · 返回牌桌</button>}
       <header className="review-header"><div><span>HAND REVIEW</span><h2>最近 {history.length} 手牌</h2></div><div className="review-header-actions"><button className={studyMode ? "study-active" : ""} onClick={onStudyMode}>Study {studyMode ? "ON" : "OFF"}</button><button onClick={onClose} aria-label="關閉牌局紀錄">×</button></div></header>
       {!history.length ? <div className="review-empty"><b>未有已完成牌局</b><p>完成第一手後，完整行動同教練分析會自動保存。</p></div> : <div className="review-layout">
-        <aside className="review-list" aria-label="最近100手牌">
+        <aside className="review-list" aria-label="最近100手牌" ref={listScroller}>
           {ordered.map(hand => <div key={hand.id} className={`review-list-row ${selected?.id === hand.id ? "selected" : ""}`}>
-            <button className="review-select" onClick={() => onSelect(hand.id)}><span className="review-hand-no">#{hand.handNo}</span><span className="review-hole">{hand.heroHole.map(card => `${RANK_LABEL[card.rank] ?? card.rank}${SUIT_GLYPH[card.suit]}`).join(" ")}</span><span className={hand.actualProfit >= 0 ? "positive" : "negative"}>{hand.actualProfit >= 0 ? "+" : ""}{fmt(hand.actualProfit)} {hand.unit ?? "單位未記錄"}</span><small>{hand.tableSize}-MAX · {new Date(hand.completedAt).toLocaleDateString("zh-HK", { month: "numeric", day: "numeric" })}</small></button>
+            <button className="review-select" onClick={() => onSelect(hand.id)}><span className="review-hand-no">#{hand.handNo}</span><span className="review-hole">{(hand.heroHole ?? []).map(card => `${RANK_LABEL[card.rank] ?? card.rank}${SUIT_GLYPH[card.suit]}`).join(" ")}</span><span className={hand.actualProfit >= 0 ? "positive" : "negative"}>{hand.actualProfit >= 0 ? "+" : ""}{replayAmount(hand.actualProfit)} {hand.unit ?? "單位未記錄"}</span><small>{hand.tableSize}-MAX · {new Date(hand.completedAt).toLocaleDateString("zh-HK", { month: "numeric", day: "numeric" })}</small></button>
             <button className={`review-star ${hand.favourite ? "starred" : ""}`} onClick={() => onToggleFavourite(hand.id)} aria-label={hand.favourite ? "取消收藏" : "收藏牌局"}>★</button>
           </div>)}
         </aside>
-        {selected && frame && <article className="replayer">
+        {selected && frame && <article className="replayer" ref={replayScroller}>
           <div className="replayer-summary"><div><span>第 {selected.handNo} 手 · {selected.tableSize}-MAX</span><strong>{selected.message}</strong></div><button className={selected.favourite ? "starred" : ""} onClick={() => onToggleFavourite(selected.id)}>★ {selected.favourite ? "已收藏" : "收藏"}</button></div>
-          <div className="replay-metrics"><span>實際 <b className={selected.actualProfit >= 0 ? "positive" : "negative"}>{selected.actualProfit >= 0 ? "+" : ""}{fmt(selected.actualProfit)} {selected.unit ?? "單位未記錄"}</b></span><span>All-in EV 估算 <b>{selected.allInEvProfit >= 0 ? "+" : ""}{fmt(selected.allInEvProfit)} {selected.unit ?? "單位未記錄"}</b></span></div>
+          <div className="replay-metrics"><span>實際 <b className={selected.actualProfit >= 0 ? "positive" : "negative"}>{selected.actualProfit >= 0 ? "+" : ""}{replayAmount(selected.actualProfit)} {selected.unit ?? "單位未記錄"}</b></span><span>All-in EV 估算 <b>{selected.allInEvProfit >= 0 ? "+" : ""}{replayAmount(selected.allInEvProfit)} {selected.unit ?? "單位未記錄"}</b></span></div>
           <div className="street-jumps">{streetStarts.map(item => <button key={item.street} className={frame.street === item.street ? "active" : ""} onClick={() => onReplay(item.index)}>{STREET_LABEL[item.street]}</button>)}<button className={lastFrame ? "active" : ""} onClick={() => onReplay(selected.frames.length - 1)}>結果</button></div>
+          {riverDrills.length > 0 && <div className="replay-practice-entry">
+            {currentDrill && <button type="button" data-replay-practice="current" onClick={() => openPractice(currentDrill, "current")}>
+              {currentDrill.drill.kind === "exact" ? "重做呢一步" : "練習呢個主題"}
+            </button>}
+            {riverDrills.filter(item => item !== currentDrill).map(item => <button type="button" key={item.key.frameId} data-replay-practice={item.key.frameId}
+              onClick={() => openPractice(item, String(item.key.frameId))}>
+              {item.drill.kind === "exact" ? "重做呢一步" : "生成主題練習"} · 河牌第 {item.index + 1} 步
+            </button>)}
+          </div>}
           <div className="replay-table">
-            <div className="replay-pot">底池 <b>{fmt(frame.pot)} {selected.unit ?? "單位未記錄"}</b></div>
-            <div className="replay-board">{[0,1,2,3,4].map(index => <CardView key={index} card={frame.board[index]} mini />)}</div>
-            <div className="replay-hero"><span>你嘅底牌</span><div>{selected.heroHole.map((card, index) => <CardView key={index} card={card} mini />)}</div></div>
+            <div className="replay-pot">底池 <b>{replayAmount(frame.pot)} {selected.unit ?? "單位未記錄"}</b></div>
+            <div className="replay-board">{[0,1,2,3,4].map(index => <CardView key={index} card={frame.board?.[index]} mini />)}</div>
+            <div className="replay-hero"><span>你嘅底牌</span><div>{(selected.heroHole ?? []).map((card, index) => <CardView key={index} card={card} mini />)}</div></div>
           </div>
           <div className="replay-action"><span>{STREET_LABEL[frame.street]} · 步驟 {replayIndex + 1}/{selected.frames.length}</span><b>{frame.action}</b></div>
-          <div className={`replay-seats seats-${selected.tableSize}`}>{frame.players.map((player, index) => <div key={player.id} className={`${player.folded ? "folded" : ""} ${frame.actor === index ? "acting" : ""}`}><span>{player.name}</span><b>{fmt(player.stack)} {selected.unit ?? "單位未記錄"}</b><small>{player.lastAction || "—"}</small></div>)}</div>
-          {lastFrame && <div className="replay-showdown">{selected.playerHoles.map((hole, index) => index > 0 && opponentHoleVisible(true, frame.street, selected.finalFolded[index], studyMode) ? <div key={index} className={selected.finalFolded[index] ? "study-mucked" : ""}><b>{frame.players[index]?.name ?? PLAYER_NAMES[index]}{selected.finalFolded[index] ? " · 已棄牌" : ""}</b><span>{hole.map(card => `${RANK_LABEL[card.rank] ?? card.rank}${SUIT_GLYPH[card.suit]}`).join(" ")}</span></div> : null)}</div>}
+          <div className={`replay-seats seats-${selected.tableSize}`}>{(frame.players ?? []).map((player, index) => <div key={player.id} className={`${player.folded ? "folded" : ""} ${frame.actor === index ? "acting" : ""}`}><span>{player.name}</span><b>{replayAmount(player.stack)} {selected.unit ?? "單位未記錄"}</b><small>{player.lastAction || "—"}</small></div>)}</div>
+          {lastFrame && <div className="replay-showdown">{(selected.playerHoles ?? []).map((hole, index) => index > 0 && opponentHoleVisible(true, frame.street, selected.finalFolded?.[index] ?? true, studyMode) ? <div key={index} className={selected.finalFolded?.[index] ? "study-mucked" : ""}><b>{frame.players?.[index]?.name ?? PLAYER_NAMES[index]}{selected.finalFolded?.[index] ? " · 已棄牌" : ""}</b><span>{hole.map(card => `${RANK_LABEL[card.rank] ?? card.rank}${SUIT_GLYPH[card.suit]}`).join(" ")}</span></div> : null)}</div>}
           {lastFrame && <section className="replay-results" aria-label="底池結算詳情"><h3>底池結算</h3>{selected.runoutBoards && selected.runoutBoards.length > 1 && <div className="runout-boards" aria-label="多次發牌結果">{selected.runoutBoards.map((board, index) => <div key={index}><b>第 {index + 1} 次</b><span>{board.map(card => <CardView key={cardKey(card)} card={card} mini />)}</span></div>)}</div>}{selected.potSummary?.length ? selected.potSummary.map((line, index) => <p key={index}>{line}</p>) : <p>此牌局未保存底池明細。</p>}</section>}
           <div className="replay-nav"><button disabled={replayIndex <= 0} onClick={() => onReplay(Math.max(0, replayIndex - 1))}>← 上一步</button><button disabled={replayIndex >= selected.frames.length - 1} onClick={() => onReplay(Math.min(selected.frames.length - 1, replayIndex + 1))}>下一步 →</button></div>
-          <section className="decision-review"><div className="panel-title"><h3>你嘅決定</h3><span>行動紀錄</span></div>{selected.decisions.length ? selected.decisions.map(decision => <div key={decision.id} className="decision-row"><div><span>{STREET_LABEL[decision.street]}</span><b>{decisionActionLabel(decision)}</b></div></div>) : <p className="decision-empty">呢手未有記錄玩家行動。</p>}</section>
-          {studyMode && <section className="study-review"><div className="panel-title"><h3>AI決策解釋</h3><span>完手後揭示</span></div>{selected.aiDecisions?.length ? selected.aiDecisions.map(decision => <div className="study-decision" key={decision.id}><div><span>{STREET_LABEL[decision.street]} · {frame.players[decision.actor]?.name ?? PLAYER_NAMES[decision.actor]}</span><b>{decision.title}</b><p>{decision.detail}</p><small>{decision.range}</small></div><div>{decision.metrics.map(metric => <i key={metric}>{metric}</i>)}</div></div>) : <p className="decision-empty">舊牌局未有AI決策資料；新完成嘅牌局會自動記錄。</p>}</section>}
+          <section className="decision-review"><div className="panel-title"><h3>你嘅決定</h3><span>行動紀錄</span></div>{selected.decisions?.length ? selected.decisions.map(decision => <div key={decision.id} className="decision-row"><div><span>{STREET_LABEL[decision.street]}</span><b>{decisionActionLabel(decision)}</b></div></div>) : <p className="decision-empty">呢手未有記錄玩家行動。</p>}</section>
+          {studyMode && <section className="study-review"><div className="panel-title"><h3>AI決策解釋</h3><span>完手後揭示</span></div>{selected.aiDecisions?.length ? selected.aiDecisions.map(decision => <div className="study-decision" key={decision.id}><div><span>{STREET_LABEL[decision.street]} · {frame.players?.[decision.actor]?.name ?? PLAYER_NAMES[decision.actor]}</span><b>{decision.title}</b><p>{decision.detail}</p><small>{decision.range}</small></div><div>{decision.metrics.map(metric => <i key={metric}>{metric}</i>)}</div></div>) : <p className="decision-empty">舊牌局未有AI決策資料；新完成嘅牌局會自動記錄。</p>}</section>}
         </article>}
       </div>}
     </section>
@@ -3288,7 +3461,7 @@ export default function Home() {
   const recentSummary=(summary:SessionFinancials)=>{const current=summary.id===game.tableId&&summary.mode===gameMode;const meta=sessionMetadata.find(item=>item.id===summary.id&&item.mode===summary.mode);const review=handHistory.find(item=>item.id.startsWith(summary.id+"-")&&/^\d+$/.test(item.id.slice(summary.id.length+1)));return <SessionSummary summary={summary} place={current?finalHeroPlace:meta?.place} entrants={current&&isTournament?(mtt?MTT_ENTRIES:tableSize):meta?.entrants} fieldComplete={current?fieldComplete:meta?.fieldComplete} hands={current?(mtt?mttSessions?.[0]?.hands:sessions[0]?.hands):meta?.hands} stats={current?(mtt?mttSessions?.[0]:sessions[0]):undefined} onReview={review?()=>openHandReview(review.id):undefined}/>;};
   const saveStatusLabel = saveStatus === "loading" ? "恢復中" : saveStatus === "saving" ? "儲存中" : saveStatus === "saved" ? "已儲存" : "同步失敗";
   const toggleAutoResume = () => { const next = !autoResume; setAutoResume(next); window.localStorage.setItem("poker-auto-resume", next ? "yes" : "no"); };
-  const reviewModal = reviewOpen ? <HandReviewModal returnToTurn={mobile.portrait && started && !aofOpen && !game.finished && game.turn===0 ? ()=>{setReviewOpen(false);mobile.setPanel("")}:undefined} history={handHistory} selectedId={selectedHandId} replayIndex={replayIndex} studyMode={studyMode} onStudyMode={() => setStudyMode(value => !value)} onSelect={selectReviewHand} onReplay={setReplayIndex} onToggleFavourite={toggleFavourite} onClose={() => setReviewOpen(false)} /> : null;
+  const reviewModal = reviewOpen ? <HandReviewModal unfinishedHandId={!game.finished ? `${game.tableId}-${game.handNo}` : null} returnToTurn={mobile.portrait && started && !aofOpen && !game.finished && game.turn===0 ? ()=>{setReviewOpen(false);mobile.setPanel("")}:undefined} history={handHistory} selectedId={selectedHandId} replayIndex={replayIndex} studyMode={studyMode} onStudyMode={() => setStudyMode(value => !value)} onSelect={selectReviewHand} onReplay={setReplayIndex} onToggleFavourite={toggleFavourite} onClose={() => setReviewOpen(false)} /> : null;
   const leakModal = leakFinderOpen ? <LeakFinderModal history={handHistory} onOpenHand={openLeakHand} onStartPractice={startLeakPractice} onClose={() => setLeakFinderOpen(false)} /> : null;
   const scenarioModal = scenarioOpen ? <ScenarioTrainer plan={practicePlan} onClose={() => setScenarioOpen(false)} /> : null;
   const highlightedHand = mtt?.highlights?.find(item => item.id === selectedMttHighlight) ?? mtt?.highlights?.[0];
