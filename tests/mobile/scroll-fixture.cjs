@@ -1,14 +1,30 @@
 const fs=require('fs'),path=require('path'),root=process.cwd(),ts=require(root+'/node_modules/typescript');
 for(const ext of ['.ts','.tsx'])require.extensions[ext]=(m,f)=>{
- let src=fs.readFileSync(f,'utf8');if(f.endsWith('/app/page.tsx'))src+='\nexport {newHand,newAof,showdown,act,madeHandText,handNet,hudRate};';
+ let src=fs.readFileSync(f,'utf8');if(f.endsWith('/app/page.tsx'))src+='\nexport {newHand,newAof,showdown,act,madeHandText,handNet,hudRate,buildHandRecord,seededRandom};';
  m._compile(ts.transpileModule(src,{compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022,jsx:ts.JsxEmit.ReactJSX,esModuleInterop:true}}).outputText,f)
 };
-const {newHand,newAof,showdown,act,madeHandText,handNet,hudRate}=require(root+'/app/page.tsx'),{newCareerWallet,openCash,closeCash,rebuyCash,openTournament,settleTournament,openAof,buyAofLife,closeAof,creditReward}=require(root+'/app/career-bankroll.ts'),{emptySessionStats}=require(root+'/app/session-stats.ts'),assert=require('node:assert/strict');
+const {newHand,newAof,showdown,act,madeHandText,handNet,hudRate,buildHandRecord,seededRandom}=require(root+'/app/page.tsx'),{newCareerWallet,openCash,closeCash,rebuyCash,openTournament,settleTournament,openAof,buyAofLife,closeAof,creditReward}=require(root+'/app/career-bankroll.ts'),{emptySessionStats}=require(root+'/app/session-stats.ts'),assert=require('node:assert/strict');
 const c=(rank,suit)=>({rank,suit});
 const holes=[c(13,'h'),c(10,'h')],board=[c(14,'d'),c(11,'d'),c(6,'d'),c(11,'h')];
 assert.equal(madeHandText(holes,board),'一對 J · 公共牌成對');assert.equal(madeHandText([c(11,'s'),c(2,'s')],board.slice(0,3)),'一對 J · 底牌參與成對');
 assert.equal(hudRate(0,0),'—');assert.equal(hudRate(0,10),'0%');
 function fixture(mode){
+ if (mode.startsWith('b13-')) {
+   const { riverRecord } = require('../fixtures/replay-practice.cjs');
+   const live = mode === 'b13-active';
+   const legacy = mode === 'b13-legacy';
+   const overbet = legacy || mode === 'b13-overbet';
+   const sample = riverRecord({newHand,act,buildHandRecord,seededRandom}, {
+     bet:overbet?25:10, opponentStack:mode==='b13-no-raise'?20:100, action:mode==='b13-review'?'raise':'checkcall', target:24,
+   });
+   if (legacy) delete sample.record.unit;
+   const game = live ? sample.before : sample.game;
+   const career = openCash(newCareerWallet(), game.tableId, 1);
+   return { version:2, savedAt:Date.now(), game, career, started:live, hasActiveTable:live, gameMode:'cash',
+     studyMode:true, lobbySize:2, difficulty:'hard', sessions:game.players.map(()=>emptySessionStats()),
+     handHistory:[sample.record], coachReviews:[], profitHistory:[] };
+ }
+
  let game=newHand(Array(8).fill(100),5,2,()=>.32,undefined,'decision-test');
  game.turn=2;game.street='turn';game.board=board;game.players[0].hole=holes;
  game.players[0].stack=71;game.players[0].totalBet=0;
