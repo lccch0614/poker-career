@@ -84,7 +84,34 @@ function fixture(mode){
    game.players.forEach((p,i)=>{p.hole=[c(i+2,'c'),c(i+6,'s')];p.stack=0;p.allIn=i!==3;p.folded=i===3;p.totalBet=game.startingStacks[i]});
    game=showdown(game);
  }
- let aof,career=newCareerWallet(),mtt;let careerMode=null;
+ if (mode.startsWith('b15-')) {
+   const size=Number(mode.split('-').at(-1)) || 8;
+   game=newHand(Array(size).fill(1234567.75),0,2,seededRandom(15),undefined,mode);
+   game.board=board.slice(0,3);
+   game.street='flop';
+   game.turn=0;
+   game.players.forEach((player,index)=>{
+     const wager=index ? 123456.75 : 1;
+     player.streetBet=player.totalBet=wager;
+     player.stack=game.startingStacks[index]-wager;
+     if(index) player.name='對手 '+index+' · 長名稱';
+   });
+   game.currentBet=123456.75;
+   game.minRaise=123456;
+   game.timeline=[];
+   if(mode==='b15-showdown') {
+     game.board=[10,11,12,13,14].map(rank=>c(rank,'h'));
+     game.players.forEach((player,index)=>{
+       player.hole=[c(index+2,'c'),c(index+2,'s')];
+       player.stack=0;
+       player.streetBet=0;
+       player.totalBet=game.startingStacks[index];
+       player.allIn=true;
+     });
+     game=showdown(game);
+   }
+ }
+ let aof,career=newCareerWallet(),mtt,tournamentMoments;let careerMode=null;
  if(mode==='aof'){aof=newAof();aof.game.turn=0;}
  if(mode==='aof-squeeze'){
    aof=newAof();aof.game=newHand([8,8,8,8],1,2,()=>.35,undefined,'aof-squeeze',.25);
@@ -129,6 +156,32 @@ function fixture(mode){
    while(!game.finished)game=act(game,game.turn,'fold');
    career=openTournament(career,game.tableId,20,2);
  }
+ if(mode==='b14-recap'||mode==='tournament-resize'){
+   const {newMttField}=require(root+'/app/mtt-field.ts');
+   const resize=mode==='tournament-resize';
+   const stacks=[2500,2500,2500,2500,2500,2500,2500,resize?2500:1200];
+   careerMode='tournament';
+   game=newHand(stacks,0,1,()=>.42,Array(8).fill(2),mode,0,.5,1,0,[]);
+   game.mttSeatIds=[0,1,2,3,4,5,6,7];
+   game.board=[c(2,'h'),c(5,'c'),c(9,'s'),c(11,'d'),c(13,'h')];
+   game.players[0].hole=[c(14,'s'),c(14,'d')];
+   game.players[7].hole=[c(12,'s'),c(12,'d')];
+   game.players.forEach((p,i)=>{
+     p.totalBet=i===0||i===7?stacks[7]:0;p.stack=stacks[i]-p.totalBet;p.streetBet=0;
+     p.allIn=i===7;p.folded=i!==0&&i!==7;
+   });
+   game=showdown(game);
+   mtt=newMttField(100);
+   const alive=resize?8:9;
+   mtt.stacks=[...stacks,...(resize?[]:[1300]),...Array(200-alive).fill(0)];
+   mtt.tables=resize?[[0,1,2,3,4,5,6,7]]:[[0,1,2,3,4,5,6,7],[8]];
+   mtt.buttons=mtt.tables.map(table=>table[0]);
+   mtt.tableHands=mtt.tables.map(()=>0);
+   mtt.finishes=Array.from({length:200-alive},(_,i)=>({id:i+alive,place:i+alive+1,handNo:1}));
+   career=openTournament(career,game.tableId,20,200);
+   tournamentMoments=[{id:`tournament:${mode}:recap:money`,sessionId:mode,kind:'money',remaining:30,
+     at:career.transactions[0].at,handId:`${mode}-999`}];
+ }
  if(mode==='career-final-table'){
    careerMode='tournament';game=newHand(Array(8).fill(2500),0,1,()=>.42,Array(8).fill(2),mode,0,.5,1,0,[]);
    game.mttSeatIds=[0,1,2,3,4,5,6,7];
@@ -142,12 +195,12 @@ function fixture(mode){
    aof.runFinished=true;aof.cashOutEarly=true;aof.revealStep=5;aof.runHands=3;
    const id=aof.game.tableId+':1';career=openAof(career,id,1);career=buyAofLife(career,id);career=closeAof(career,id,aof.game.players[0].stack);
  }
- return {version:mode==="qa-legacy"?1:2,career:mode==="qa-legacy"?undefined:career,mtt,savedAt:Date.now(),started:true,hasActiveTable:true,handFilter:{enabled:mode==='motion-auto-fold',scope:'global',hands:mode==='motion-auto-fold'?['AA']:[],positionHands:{}},game,gameMode:careerMode??(['watch','tournament','motion-tournament','motion-ready-tournament'].includes(mode)?'tournament':'cash'),lobbySize:game.players.length,difficulty:mode==='qa-hard-live'?'hard':mode==='qa-pro-live'?'pro':'casual',sessions:game.players.map(()=>emptySessionStats()),handHistory:[],coachReviews:[],profitHistory:[],aof,aofOpen:!!aof};
+ return {version:mode==="qa-legacy"?1:2,career:mode==="qa-legacy"?undefined:career,mtt,tournamentMoments,savedAt:Date.now(),started:true,hasActiveTable:true,handFilter:{enabled:mode==='motion-auto-fold',scope:'global',hands:mode==='motion-auto-fold'?['AA']:[],positionHands:{}},game,gameMode:careerMode??((['watch','tournament','motion-tournament','motion-ready-tournament'].includes(mode)||mode.startsWith('b15-tournament'))?'tournament':'cash'),lobbySize:game.players.length,difficulty:mode==='qa-hard-live'?'hard':mode==='qa-pro-live'?'pro':'casual',sessions:game.players.map(()=>emptySessionStats()),handHistory:[],coachReviews:[],profitHistory:[],aof,aofOpen:!!aof};
 }
 const server=require('http').createServer((req,res)=>{
  const u=new URL(req.url,'http://localhost');let f=path.join(root,'dist',u.pathname==='/'?'index.html':u.pathname);
  if(!f.startsWith(path.join(root,'dist')+path.sep)||!fs.existsSync(f)||!fs.statSync(f).isFile()) {res.writeHead(404);return res.end()}
- let data=fs.readFileSync(f);if(u.pathname==='/'&&u.searchParams.has('mode')){let save=fixture(u.searchParams.get('mode'));data=data.toString().replace('<head>','<head><script>localStorage.clear();localStorage.setItem("poker-auto-resume",location.search.includes("career-dashboard")?"no":"yes");localStorage.setItem("poker-river-squeeze","yes");if(location.search.includes("motion-squeeze"))localStorage.setItem("poker-standard-motion","off");if(location.search.includes("motion-allin-fast"))localStorage.setItem("poker-standard-motion","fast");if(location.search.includes("motion-skip"))localStorage.setItem("poker-river-squeeze","no");if(location.search.includes("motion-quick-fold"))localStorage.setItem("poker-quick-fold","yes");localStorage.setItem("poker-career-save:/",'+JSON.stringify(JSON.stringify({updatedAt:Date.now(),state:save}))+')</script>')}
+ let data=fs.readFileSync(f);if(u.pathname==='/'&&u.searchParams.has('mode')){let save=fixture(u.searchParams.get('mode'));data=data.toString().replace('<head>','<head><script>localStorage.clear();localStorage.setItem("poker-auto-resume",location.search.includes("career-dashboard")?"no":"yes");localStorage.setItem("poker-river-squeeze","yes");if(location.search.includes("motion-squeeze")||location.search.includes("b15-"))localStorage.setItem("poker-standard-motion","off");if(location.search.includes("motion-allin-fast"))localStorage.setItem("poker-standard-motion","fast");if(location.search.includes("motion-skip"))localStorage.setItem("poker-river-squeeze","no");if(location.search.includes("motion-quick-fold"))localStorage.setItem("poker-quick-fold","yes");localStorage.setItem("poker-career-save:/",'+JSON.stringify(JSON.stringify({updatedAt:Date.now(),state:save}))+')</script>')}
  res.setHeader('Content-Type',f.endsWith('js')?'text/javascript':f.endsWith('css')?'text/css':'text/html');res.end(data);
 });
 server.listen(0,'127.0.0.1',()=>process.send(server.address().port));

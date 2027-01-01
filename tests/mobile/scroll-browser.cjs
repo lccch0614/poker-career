@@ -50,7 +50,7 @@ for(const [mode,callLabel,preview] of [
   await wait(`document.querySelector('.pt-choices .call-action')?.textContent===${JSON.stringify(callLabel)}`);
   assert((await js("document.querySelector('.raise-cost').textContent")).includes(preview));
   if(mode==='cash'){
-    assert.equal(await js("document.querySelector('.recent-action .pt-wager').textContent"),'下注 29.5 BB');
+    assert.equal(await js("document.querySelector('.recent-action .pt-wager').textContent"),'29.5 BB');
     assert.equal(await js("document.querySelector('.pt-seat.acting .pt-action').textContent"),'輪到你');
     if(process.env.POKER_EVIDENCE_DIR){
       const {data}=await call('Page.captureScreenshot');
