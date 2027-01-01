@@ -685,3 +685,12 @@ main.aof-shell>.aof-table{height:560px}.aof-shell .aof-table .aof-flip{animation
   .replay-practice-modal .review-header { padding-left: 14px; padding-right: 14px; }
 }
 .review-practice-layer h2:focus, .practice-feedback h3:focus { outline: 2px solid #e1c178; outline-offset: 3px; border-radius: 3px; }
+
+.tournament-recap { padding: 12px; border: 1px solid var(--line); border-radius: 10px; color: #dfede5; }
+.tournament-recap h3 { margin: 0 0 8px; color: #eed394; font-size: 15px; }
+.tournament-recap ol { list-style: none; display: grid; gap: 4px; margin: 0; padding: 0; }
+.tournament-recap li { display: flex; justify-content: space-between; align-items: center; gap: 8px; padding: 7px 0; border-top: 1px solid var(--line); }
+.tournament-recap li div { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 9px; font-size: 13px; }
+.tournament-recap li span, .tournament-recap p { color: #b2c8bc; font-size: 12px; }
+.tournament-recap button { min-height: 44px; flex: none; padding: 6px 9px; border: 1px solid #928057; border-radius: 7px; color: #f2daa0; background: #25281a; }
+.tournament-recap button:focus-visible { outline: 2px solid #e1c178; outline-offset: 2px; }
