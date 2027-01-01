@@ -8,7 +8,9 @@ for (const ext of ['.ts', '.tsx']) require.extensions[ext] = (mod, filename) => 
 const { simulateMttTable, seededRandom, withMttBounties } = require('../app/page.tsx');
 const { newMttField, completeMttRound, mttRemaining, mttStandings, mttPrize, isMttField, mttLevel } = require('../app/mtt-field.ts');
 const count = Number(process.argv[2] || 30), baseSeed=Number(process.argv[3]||1007), start=Date.now(), assert=require('node:assert/strict');
+const {TOURNAMENT_ENTRIES, CAREER_STARTING_BANKROLL, newCareerWallet, openTournament, creditReward, settleTournament, restoreCareerWallet} = require('../app/career-bankroll.ts');
 const results=[];
+let ledgerTransactions = 0, playerBountyCents = 0;
 let totalHands = 0, decisions = 0, preflopDecisions = 0, folds = 0, raises = 0, allins = 0, dealt = 0, vpip = 0, pfr = 0, threeBet = 0, threeBetOpportunities = 0;
 const bubbleHands = [], finalHands = [], finishHands = [];
 for (let n = 0; n < count; n++) {
@@ -61,9 +63,30 @@ for (let n = 0; n < count; n++) {
   const ranks=standings.map(e=>e.place),prizeTotal=standings.reduce((s,e)=>s+mttPrize(20,e.place,ranks),0);assert(Math.abs(prizeTotal-4000)<=.31);
   const hero=standings.find(e=>e.id===0);assert.equal(hero.place,field.heroPlace??1);
   if(field.bounty){assert.equal(field.bounty.events.length,199);assert.equal(new Set(field.bounty.events.map(e=>e.eliminated)).size,199);}
+  const entry = TOURNAMENT_ENTRIES[0];
+  let wallet = openTournament(newCareerWallet(), `stress-${seed}`, entry, 200, !!field.bounty);
+  assert.ok(wallet);
+  let bountyCents = 0;
+  for (const event of field.bounty?.events ?? []) {
+    const cents = event.recipients.find(recipient => recipient.id === 0)?.cents ?? 0;
+    if (!cents) continue;
+    const credited = creditReward(wallet, "tournament", `stress-${seed}`, event.id, "bounty", cents / 100);
+    assert.ok(credited);
+    assert.equal(creditReward(credited, "tournament", `stress-${seed}`, event.id, "bounty", cents / 100), credited);
+    wallet = credited;
+    bountyCents += cents;
+  }
+  const settledWallet = settleTournament(wallet, `stress-${seed}`, hero.place, ranks);
+  assert.ok(settledWallet);
+  assert.equal(settleTournament(settledWallet, `stress-${seed}`, hero.place, ranks), null);
+  assert.equal(settledWallet.transactions.filter(tx => tx.kind === "prize").length, 1);
+  assert.equal(Math.round(settledWallet.balance * 100), Math.round((CAREER_STARTING_BANKROLL - entry) * 100) + bountyCents + Math.round(mttPrize(entry, hero.place, ranks) * 100));
+  assert.deepEqual(restoreCareerWallet(JSON.parse(JSON.stringify(settledWallet))).transactions, settledWallet.transactions);
+  ledgerTransactions += settledWallet.transactions.length;
+  playerBountyCents += bountyCents;
   results.push({seed,speed,difficulty,rounds:round,heroPlace:hero.place,bounty:!!field.bounty,prizeTotal:+prizeTotal.toFixed(2)});
   bubbleHands.push(bubble); finalHands.push(final); finishHands.push(round);
   process.stderr.write(`completed ${n+1}/${count}\n`);
 }
 const average = values => +(values.reduce((a,b) => a+b,0) / values.length).toFixed(1);
-console.log(JSON.stringify({ tournaments: count, baseSeed, seedStep:7919, elapsedMs:Date.now()-start, rounds:finishHands.reduce((a,b)=>a+b,0), results, players: count*200, tableHands: totalHands, playerHands: dealt, vpipPct: +(vpip/dealt*100).toFixed(1), pfrPct: +(pfr/dealt*100).toFixed(1), threeBetOpportunityPct: +(threeBet/threeBetOpportunities*100).toFixed(1), decisions, preflopDecisions, preflopFoldPct: +(folds/preflopDecisions*100).toFixed(1), preflopRaisePct: +(raises/preflopDecisions*100).toFixed(1), preflopAllInPct: +(allins/preflopDecisions*100).toFixed(1), averageRoundsToMoney: average(bubbleHands), averageRoundsToFinal8: average(finalHands), averageRoundsToWinner: average(finishHands), finishRange: [Math.min(...finishHands), Math.max(...finishHands)], note: 'Synchronized simulated rounds; 8 rounds per 3-minute blind level, not observed wall-clock duration.' }, null, 2));
+console.log(JSON.stringify({ tournaments: count, ledgerTransactions, playerBountyCents, baseSeed, seedStep:7919, elapsedMs:Date.now()-start, rounds:finishHands.reduce((a,b)=>a+b,0), results, players: count*200, tableHands: totalHands, playerHands: dealt, vpipPct: +(vpip/dealt*100).toFixed(1), pfrPct: +(pfr/dealt*100).toFixed(1), threeBetOpportunityPct: +(threeBet/threeBetOpportunities*100).toFixed(1), decisions, preflopDecisions, preflopFoldPct: +(folds/preflopDecisions*100).toFixed(1), preflopRaisePct: +(raises/preflopDecisions*100).toFixed(1), preflopAllInPct: +(allins/preflopDecisions*100).toFixed(1), averageRoundsToMoney: average(bubbleHands), averageRoundsToFinal8: average(finalHands), averageRoundsToWinner: average(finishHands), finishRange: [Math.min(...finishHands), Math.max(...finishHands)], note: 'Synchronized simulated rounds; 8 rounds per 3-minute blind level, not observed wall-clock duration.' }, null, 2));
