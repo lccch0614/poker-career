@@ -30,3 +30,5 @@ export function icmCallThreshold(fold: number[], win: number[], lose: number[], 
   if (winValue <= loseValue + 1e-12) return null;
   return Math.max(0, Math.min(1, (foldValue - loseValue) / (winValue - loseValue)));
 }
+
+export type ShowdownOdds = { win: number; loss: number; tie: number };

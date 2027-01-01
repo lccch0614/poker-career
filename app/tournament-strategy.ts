@@ -1,3 +1,4 @@
+import type { ShowdownOdds } from "./icm";
 import { bestScore, compareScore, type Card, type Suit } from './poker-engine';
 import { preflopHandScore, type TablePosition } from './preflop-strategy';
 
@@ -48,12 +49,12 @@ export function tournamentPreflopAction(hole: Card[], position: TablePosition, d
 }
 
 /** Monte Carlo equity vs a range, without reading the actual opponent cards or undealt deck. */
-export function equityVsShoveRange(hole: Card[], board: Card[], percent: number, rng: () => number, trials = 240): number {
+export function outcomesVsShoveRange(hole: Card[], board: Card[], percent: number, rng: () => number, trials = 240): ShowdownOdds {
   const known = new Set([...hole, ...board].map(key));
   const cutoff = combinations[Math.max(0, Math.min(combinations.length - 1, Math.ceil(combinations.length * percent / 100) - 1))].score;
   const candidates = combinations.filter(c => c.score >= cutoff && c.hole.every(card => !known.has(key(card))));
-  if (!candidates.length) return 0;
-  let points = 0;
+  if (!candidates.length || trials <= 0) return { win: 0, loss: 1, tie: 0 };
+  const counts = { win: 0, loss: 0, tie: 0 };
   for (let i = 0; i < trials; i++) {
     const opponent = candidates[Math.floor(rng() * candidates.length)].hole;
     const used = new Set([...known, ...opponent.map(key)]);
@@ -62,7 +63,12 @@ export function equityVsShoveRange(hole: Card[], board: Card[], percent: number,
     for (let j = 0; j < 5 - board.length; j++) { const index = Math.floor(rng() * pool.length); runout.push(pool.splice(index, 1)[0]); }
     const fullBoard = [...board, ...runout];
     const cmp = compareScore(bestScore([...hole, ...fullBoard]), bestScore([...opponent, ...fullBoard]));
-    points += cmp > 0 ? 1 : cmp === 0 ? .5 : 0;
+    counts[cmp > 0 ? "win" : cmp < 0 ? "loss" : "tie"]++;
   }
-  return points / trials;
+  return { win: counts.win / trials, loss: counts.loss / trials, tie: counts.tie / trials };
+}
+
+export function equityVsShoveRange(hole: Card[], board: Card[], percent: number, rng: () => number, trials = 240): number {
+  const odds = outcomesVsShoveRange(hole, board, percent, rng, trials);
+  return odds.win + odds.tie / 2;
 }

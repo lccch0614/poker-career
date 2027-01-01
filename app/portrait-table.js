@@ -31,12 +31,15 @@ function createSeat(parent,onSelect,index) {
   seat.type = 'button';
   seat.dataset.motionSeat=String(index);
   seat.onclick = () => onSelect(index);
-  element('span','pt-avatar',seat).setAttribute('aria-hidden','true');
-  const badge = element('span','pt-position',seat);
-  const name = element('strong','pt-name',seat);
+  const identity = element('span','pt-identity',seat);
+  const badge = element('span','pt-position',identity);
+  const name = element('strong','pt-name',identity);
   const stack = element('b','pt-stack',seat);
-  const wager = element('span','pt-wager',seat);
+  const commitment = element('span','pt-commitment',seat);
+  element('i','pt-wager-chip',commitment).setAttribute('aria-hidden','true');
+  const wager = element('span','pt-wager',commitment);
   const action = element('small','pt-action',seat);
+  const state = element('small','pt-seat-state',seat);
   const award = element('small','pt-seat-award',seat);
   const hud = element('small','pt-stats',seat);
   const pocket = element('span','pt-pocket',seat);
@@ -47,13 +50,20 @@ function createSeat(parent,onSelect,index) {
     seat.classList.toggle('acting',data.acting);
     seat.classList.toggle('winner',!!data.winner);
     write(award,data.award || '');
-    seat.classList.toggle('has-cards',data.cards.length > 0);
     write(badge,data.position);write(name,data.name);
     seat.classList.toggle('recent-action', Boolean(data.recent));
-    write(wager,data.recent?.replace('ALL-IN','全押') || data.wagerLabel || data.bet);
-    wager.classList.toggle('has-chip',Boolean(data.bet));
-    write(stack,data.stack);write(action,data.acting ? (index===0 ? '輪到你' : '行動中') : '');write(hud,data.stats);
-    seat.title = [data.name,data.position,data.stack,data.action,data.stats].filter(Boolean).join(' · ');
+    write(wager,data.bet);
+    commitment.classList.toggle('funded',Boolean(data.bet));
+    write(stack,data.stack);
+    write(action,data.acting ? (index===0 ? '輪到你' : '行動中') : '');
+    write(state,data.winner ? '勝出' : data.out ? '出局' : data.folded ? '棄牌' :
+      data.allIn ? '全押' : data.showdown ? '攤牌' : data.recent?.split(' ')[0] || '');
+    write(hud,data.stats);
+    const cardSummary=data.cards[0]==='🂠' ? '底牌未揭開' : data.cards.join(' ');
+    const summary=[data.name,data.position,'剩餘 '+data.stack,data.bet && '本輪已下注 '+data.bet,
+      action.textContent,state.textContent,award.textContent,cardSummary,data.stats].filter(Boolean).join(' · ');
+    seat.title=summary;
+    seat.setAttribute('aria-label',summary);
     cards.forEach((update,i)=>update(data.cards[i]));
     pocket.querySelectorAll('.pt-card').forEach((node,i)=>{
       node.classList.toggle('card-winning',!!data.winningCards?.includes(i));
@@ -73,17 +83,19 @@ export function mountPortraitTable(root,onSelect) {
   write(potLabel,'底池');
   pot.title='總底池（包含本輪已下注籌碼）';
   const amount = element('strong','',pot);
+  const board = cardGroup(element('div','pt-board',centre),5);
   const details = element('details','pt-pots',centre);
   write(element('summary','',details),'底池明細');
   const lines = element('div','',details);
-  const board = cardGroup(element('div','pt-board',centre),5);
   const message = element('div','pt-message',centre);
-  const hint = element('div','pt-strength',surface);
+  message.dataset.motionStatus='';
+  const hint = element('div','pt-strength',centre);
   const seats = [];
   return {
     update(view) {
       details.hidden = view.pots.length<2;
       if(details.hidden) details.open=false;
+      surface.dataset.seats=String(view.seats.length);
       write(lines,view.pots.join('\n'));
       write(potLabel,view.potLabel || "底池");
       write(amount,view.pot);write(message,view.message);write(hint,view.hint);

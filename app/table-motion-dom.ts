@@ -25,7 +25,7 @@ export function mountTableMotion(felt: HTMLElement) {
     if(kind==="board")return felt.querySelectorAll<HTMLElement>(".pt-board .pt-card,.board .card,.aof-board .card")[Number(seat)] ?? null;
     const node=felt.querySelector<HTMLElement>(`[data-motion-seat="${seat}"]`);
     if(!node)return null;
-    if(kind==="wager")return node.querySelector(".pt-wager:not(:empty),.seat-bet") ?? node;
+    if(kind==="wager")return node.querySelector(".pt-wager-chip,.seat-bet") ?? node;
     if(kind==="hole")return (seat==="0"?felt.querySelectorAll<HTMLElement>(".pt-seat[data-motion-seat='0'] .pt-pocket .pt-card,.hero-hole .card,.aof-seat-0 .aof-cards .card"):node.querySelectorAll<HTMLElement>(".pt-pocket .pt-card,.mini-hole .card,.aof-cards .card"))[Number(card)] ?? node;
     return node;
   }
@@ -51,7 +51,36 @@ export function mountTableMotion(felt: HTMLElement) {
     }
     return position;
   }
+  function protectPortraitAmounts() {
+    const surface=felt.querySelector(".pt-surface");
+    const frame=layer.getBoundingClientRect();
+    const width=layer.offsetWidth,height=layer.offsetHeight;
+    if(!surface || !frame.width || !frame.height || !width || !height){
+      layer.style.removeProperty("clip-path");
+      return;
+    }
+    // Punch out the text lanes from the transient layer. Tokens keep their
+    // original timing and destination, including when a chip lands by a wager.
+    const rectangle=(left:number,top:number,right:number,bottom:number)=>
+      `M ${left} ${top} H ${right} V ${bottom} H ${left} Z`;
+    const x=width/frame.width,y=height/frame.height;
+    const lanes=[...surface.querySelectorAll(".pt-stack,.pt-wager:not(:empty),.pt-seat-award:not(:empty),.pt-pot strong")];
+    const holes=lanes.map(node=>{
+      const lane=node.getBoundingClientRect();
+      const range=document.createRange();
+      range.selectNodeContents(node);
+      const text=range.getBoundingClientRect();
+      return rectangle(
+        (Math.max(text.left-1,lane.left)-frame.left)*x,
+        (Math.max(text.top,lane.top)-frame.top)*y,
+        (Math.min(text.right+1,lane.right)-frame.left)*x,
+        (Math.min(text.bottom,lane.bottom)-frame.top)*y,
+      );
+    });
+    layer.style.clipPath=`path(evenodd, "${rectangle(0,0,width,height)} ${holes.join(" ")}")`;
+  }
   function snapshot() {
+    protectPortraitAmounts();
     const keys:MotionAnchor[]=["deck","pot"];
     for(const seat of felt.querySelectorAll<HTMLElement>("[data-motion-seat]")){
       const index=Number(seat.dataset.motionSeat);
@@ -158,6 +187,7 @@ export function mountTableMotion(felt: HTMLElement) {
     try{await animation.finished;}catch{}finally{active.delete(animation);if(event && node.dataset.motionRevealId===event.id){delete node.dataset.motionReveal;delete node.dataset.motionRevealId;}}
   }
   const queue=new MotionQueue(async batch=>{
+    protectPortraitAmounts();
     const award=batch[0];
     let status:HTMLElement|undefined;
     if(award?.type==="POT_AWARD" || award?.type==="REFUND_CHIPS"){
@@ -166,8 +196,13 @@ export function mountTableMotion(felt: HTMLElement) {
       const name=award.type==="REFUND_CHIPS"?"退回":award.layer? `邊池 ${award.layer}`:"主池";
       const amount=batch.reduce((sum,item)=>sum+(item.amount??0),0);
       status.textContent=`第 ${(award.run??0)+1} 次 · ${name} ${Number(amount.toFixed(2))}${batch.length>1?` · ${batch.length} 人平分`:""}`;
+      const lane=felt.querySelector<HTMLElement>("[data-motion-status]");
       const pot=readPoint("pot");
-      if(pot){status.style.left=pot.x+"px";status.style.top=Math.max(18,pot.y-32)+"px";}
+      if(lane){
+        const position=point(lane);
+        status.classList.add("table-motion-settlement-portrait");
+        status.style.left=position.x+"px";status.style.top=position.y+"px";
+      }else if(pot){status.style.left=pot.x+"px";status.style.top=Math.max(18,pot.y-32)+"px";}
       emphasizeAward(batch,award.id);
       layer.append(status);
     }

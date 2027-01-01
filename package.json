@@ -1,6 +1,6 @@
 {
   "name": "poker-career-github-pages",
-  "version": "40.0.0-beta.1.3",
+  "version": "40.0.0-beta.1.5",
   "private": true,
   "engines": {
     "node": ">=22.13.0"
@@ -11,7 +11,7 @@
     "preview": "vite preview --host 127.0.0.1",
     "test": "node scripts/run-tests.cjs",
     "typecheck": "tsc --noEmit",
-    "test:browser": "node tests/mobile/scroll-browser.cjs && node tests/mobile/audio-browser.cjs && node tests/mobile/career-browser.cjs && node tests/mobile/qa-browser.cjs",
+    "test:browser": "node tests/mobile/scroll-browser.cjs && node tests/mobile/audio-browser.cjs && node tests/mobile/career-browser.cjs && node tests/mobile/qa-browser.cjs && node tests/mobile/portrait-readability-browser.cjs",
     "test:stress": "node scripts/stress-hands.cjs 10000 && node scripts/simulate-tournaments.cjs 30",
     "verify:build": "node scripts/verify-build.cjs",
     "test:performance": "node scripts/measure-save.cjs"
